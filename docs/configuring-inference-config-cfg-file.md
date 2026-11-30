@@ -6,7 +6,6 @@ gateway_tls_mode: "selfsigned"             # cert_file / key_file: set "custom" 
 # gateway_tls_cert_file: "/path/to/cert/file.pem"
 # gateway_tls_key_file: "/path/to/key/file.pem"
 # existing_kubernetes: /path/to/kubeconfig # unset = fresh Kubernetes cluster (deploy_kubernetes_fresh=on)
-auth_provider: "litellm"                   # deploy_genai_gateway=on (set by init agent-toolkit)
 observability_enabled: true                # deploy_observability
 storage_backend: local-path                # deploy_ceph: ceph
 istio_enabled: false                       # deploy_istio
@@ -17,6 +16,7 @@ https_proxy: ""
 no_proxy: ""
 
 # env/<name>/config.agent-toolkit.yaml
+auth_type: "litellm_vkey"                  # deploy_genai_gateway=on (set by init agent-toolkit)
 llm_services_autodeploy_models: ["qwen2-5-coder-7b"]   # deploy_llm_models, models
 redis_stack_enabled: true                  # deploy_redis
 pgvector_enabled: false                    # deploy_pgvector
@@ -40,7 +40,7 @@ Make sure to update the values in `env/<name>/global_config.yaml`, `config.agent
 >
 > - If `existing_kubernetes` is not set, a fresh Kubernetes cluster will be initialized as per the deployment configuration.
 > - The platform gateway is always installed to route external traffic to the cluster
-> - If `auth_provider` is set to `"litellm"`, the GenAI Gateway will be deployed.
+> - If `auth_type` is set to `"litellm_vkey"` (the `config.agent-toolkit.yaml` default), the GenAI Gateway will be deployed.
 > - If `observability_enabled` is set to `true`, the observability stack (Grafana) will be deployed. The Langfuse LLM tracing stack is deployed with the GenAI Gateway.
 > - The models in `llm_services_autodeploy_models` will be deployed for inferencing; deploy others with `./model-manager deploy <name>`
 > - With `gateway_tls_mode: "custom"`, the `gateway_tls_cert_file` and `gateway_tls_key_file` paths should be set according to the instructions for generating certificates for development and production environments, as documented.

@@ -24,7 +24,7 @@ OpenShell is **optional** and **off by default** (`openshell_enabled: false`).
 | OpenShell Helm chart / images | `0.1.6` (`oci://ghcr.io/nvidia/openshell/helm-chart`) |
 | OpenShell CLI (used by the deployment) | `v0.1.6` GitHub release |
 | Agent Sandbox | `v1.0.10` (`agent_sandbox_enabled: true`) |
-| GenAI Gateway | LiteLLM as deployed by `auth_provider: "litellm"` (optional; provider is skipped if absent) |
+| GenAI Gateway | LiteLLM as deployed by `auth_type: "litellm_vkey"` (optional; provider is skipped if absent) |
 | User authentication | Single-admin mode (ClusterIP gateway, access gated by Kubernetes RBAC) |
 | CNI | Must enforce `NetworkPolicy` (e.g. Calico) |
 
@@ -45,7 +45,7 @@ Two different components are called "gateway" in this document:
 
 - **OpenShell gateway** — the OpenShell control plane. It creates and deletes sandboxes and
   stores policies and provider credentials. It does not proxy LLM traffic.
-- **GenAI Gateway (LiteLLM)** — the toolkit's existing model proxy (`auth_provider: "litellm"`).
+- **GenAI Gateway (LiteLLM)** — the toolkit's existing model proxy (`auth_type: "litellm_vkey"`).
   OpenShell does not deploy its own; sandboxes reach models only through this one.
 
 An **agent** is any program you run inside a sandbox (a custom Python agent, a coding
@@ -86,7 +86,7 @@ GenAI Gateway (LiteLLM, :4000)                   hosts allowed by the sandbox
 |---|---|---|
 | Kubernetes cluster | Runs the gateway and sandbox pods | No |
 | Agent Sandbox controller `v1.0.10` (`agent_sandbox_enabled`) | Turns OpenShell `Sandbox` CRs into pods | No |
-| GenAI Gateway / LiteLLM (`auth_provider: "litellm"`) | The only path from a sandbox to models | One additional virtual key |
+| GenAI Gateway / LiteLLM (`auth_type: "litellm_vkey"`) | The only path from a sandbox to models | One additional virtual key |
 | Model backends behind LiteLLM | Reached through LiteLLM only | No |
 | Deployment framework (`config.agent-toolkit.yaml`, `es_auto_installer.sh`, Ansible) | Installs and re-runs OpenShell like other components | New `openshell_enabled` switch |
 | Proxy settings (`https_proxy`, `no_proxy`) | Sandbox egress is chained through the corporate proxy | No |

@@ -20,10 +20,9 @@ node_preflight_enabled: true
 # The toolkit serves agents through the LiteLLM gateway: virtual keys per agent or
 # sandbox, the content-safety guardrail, Langfuse tracing and the OpenShell provider.
 # Set "jwt" for Keycloak JWT access to the AI gateway instead (no LiteLLM).
-# This release reads auth_provider in global_config.yaml instead ("keycloak" for JWT).
 auth_type: "litellm_vkey"
 # Content-safety guardrail: on with LiteLLM; set false here to turn it off.
-guardrails_enabled: "{{ (auth_provider == 'litellm') if auth_provider is defined else ((auth_type | default('jwt')) == 'litellm_vkey') }}"
+guardrails_enabled: "{{ (auth_type | default('jwt')) == 'litellm_vkey' }}"
 # LiteLLM model "hybrid-router"
 hybrid_router_enabled: true
 # Paths published on LiteLLM's route; empty = all, so the admin UI and key API are reachable (LiteLLM keeps its auth)

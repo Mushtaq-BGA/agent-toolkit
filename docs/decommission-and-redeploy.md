@@ -24,7 +24,7 @@ After decommission completes, set the components you want back to `true` in `env
 
 ```bash
 # Edit env/<name>/global_config.yaml and env/<name>/config.agent-toolkit.yaml and turn components back on:
-#   auth_provider: "litellm"                                (global_config.yaml)
+#   auth_type: "litellm_vkey"                               (config.agent-toolkit.yaml)
 #   observability_enabled: true                             (global_config.yaml)
 #   llm_services_autodeploy_models: ["qwen2-5-coder-14b"]   (config.agent-toolkit.yaml)
 #   redis_stack_enabled: true                               (config.agent-toolkit.yaml)

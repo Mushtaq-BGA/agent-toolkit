@@ -30,7 +30,8 @@ components:
 
   - name: keycloak_agent_config
     layer: agent-toolkit
-    enabled: "{{ keycloak_agent_config_enabled | default(keycloak_enabled | default((auth_provider | default('keycloak')) != 'litellm')) | bool }}"
+    # Follows the platform Keycloak, which runs with either auth_type.
+    enabled: "{{ keycloak_agent_config_enabled | default(keycloak_enabled | default(true)) | bool }}"
     depends_on: []
 
   - name: agent_sandbox
