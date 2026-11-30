@@ -4,7 +4,7 @@
 > **Installing this release.** [Toolkit Manager](https://github.com/intel/enterprise-ai-solutions) installs and operates Intel® Agent Toolkit. Run the commands in these docs from an `enterprise-ai-solutions` checkout:
 >
 > ```bash
-> git clone -b release-1.2 https://github.com/intel/enterprise-ai-solutions.git && cd enterprise-ai-solutions
+> git clone -b release-2.0 https://github.com/intel/enterprise-ai-solutions.git && cd enterprise-ai-solutions
 > ./es_auto_installer.sh configure
 > ./es_auto_installer.sh init agent-toolkit       # creates env/local/
 > ./es_auto_installer.sh install agent-toolkit
