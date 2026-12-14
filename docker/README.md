@@ -1,6 +1,6 @@
-# Agentic AI Stack — Docker Compose Deployment
+# Intel® Agent Toolkit — Docker Compose deployment
 
-A complete Docker Compose solution for the Agentic AI Stack that mirrors the Kubernetes deployment without requiring a cluster. All components run as containers with ports exposed directly to the host.
+A Docker Compose path for Intel® Agent Toolkit that mirrors the Kubernetes deployment without requiring a cluster. All components run as containers with ports exposed directly to the host.
 
 ---
 
@@ -57,7 +57,7 @@ Then deploy:
 
 ### Model Serving Engine
 
-`serving_engine` in `docker/config.cfg` selects the runtime that serves the models in `models=`. The rest of the stack (LiteLLM, Flowise, Postgres, Redis, Langfuse) is identical either way, and applications always talk to LiteLLM on port 4000 — so switching engines does not change any client code.
+`serving_engine` in `docker/config.cfg` selects the runtime that serves the models in `models=`. The rest of the stack (LiteLLM, Postgres, Redis, Langfuse) is identical either way, and applications always talk to LiteLLM on port 4000 — so switching engines does not change any client code.
 
 ```ini
 serving_engine=vllm       # default
@@ -66,21 +66,21 @@ serving_engine=vllm       # default
 
 | | `vllm` | `openvino` |
 |---|---|---|
-| Image | `vllm/vllm-openai-cpu:v0.24.0` | `openvino/model_server:2025.4.1` (+ `-py` for runtime conversion) |
+| Image | `vllm/vllm-openai-cpu:v0.28.0` | `openvino/model_server:2026.4.1` (serves OpenVINO IR models only) |
 | Model config library | `docker/model-configs.yaml` | `docker/ovms-model-configs.yaml` |
 | Generated compose file | `docker/docker-compose.vllm.yml` | `docker/docker-compose.ovms.yml` |
 | Containers | `agentic-vllm-<served_name>` | `agentic-ovms-<served_name>` |
 | Model API path | `/v1` | `/v3` |
 | Health endpoint | `/health` | `/v2/health/ready` |
-| Speech-to-text (`openai/whisper-small`) | supported | **not supported** (no such task in OVMS 2025.4) |
+| Speech-to-text (`openai/whisper-small`) | supported | **not supported** (this Compose setup serves speech models with vLLM only) |
 
 Switching the engine and redeploying is safe: the generator deletes the other engine's compose file and `deploy.sh` force-removes its leftover model containers so the model ports are freed. Model caches live in named volumes and are **not** deleted, so switching back does not re-download anything.
 
 #### OpenVINO specifics
 
-* **Pre-converted models start fast.** Model IDs under the `OpenVINO/` organization (e.g. `OpenVINO/Qwen3-8B-int4-ov`) are already in OpenVINO IR format — OVMS downloads and serves them directly, in minutes and on a fraction of the memory. Check that the repo actually exists before using it: the org mirrors permissively-licensed models only, so there are **no `OpenVINO/Llama-3.x-*-ov` repos**. For gated families like Llama, use the upstream `meta-llama/...` ID and let OVMS convert it.
-* **Everything else is converted on first start.** Any other HuggingFace checkpoint is exported and quantized with `optimum-cli` inside the container. That can take **30+ minutes** and temporarily needs roughly the memory of the original fp16 checkpoint, which is why memory limits in `ovms-model-configs.yaml` stay high even for `int4` output. Converted weights are cached in the per-model Docker volume, so later starts only load the model. The container healthcheck allows a 30-minute grace period for this.
-* **Tool calling** covers the `llama3`, `hermes3`, and `phi4` templates in OVMS 2025.4. Models without a matching parser still serve chat completions, just without automatic `tool_calls` extraction. (The `tool_call_parser` setting in `config.cfg` applies to vLLM only.)
+* **Pre-converted models start fast.** Model IDs under the `OpenVINO/` organization (e.g. `OpenVINO/Qwen3-8B-int4-ov`) are already in OpenVINO IR format — OVMS downloads and serves them directly, in minutes and on a fraction of the memory. Check that the repo actually exists before using it: the org mirrors permissively-licensed models only, so there are **no `OpenVINO/Llama-3.x-*-ov` repos**. For families without an IR repo, like Llama, use `serving_engine=vllm`.
+* **No conversion.** As in the Inference Toolkit, one OVMS image (`2026.4.1`) is used, without the `-py` (optimum-cli) image, so it serves OpenVINO IR models only. The models in `ovms-model-configs.yaml` point `source_model` at their `OpenVINO/*` repo.
+* **Tool calling** in this setup uses the `llama3`, `hermes3`, and `phi4` OVMS tool parsers (`tool_parser` in `ovms-model-configs.yaml`). Models without a matching parser still serve chat completions, just without automatic `tool_calls` extraction. (The `tool_call_parser` setting in `config.cfg` applies to vLLM only.)
 
 ```bash
 # Fastest OpenVINO path: pre-converted IR weights, no runtime conversion
@@ -128,17 +128,11 @@ With `serving_engine=openvino`, tuned configurations live in `docker/ovms-model-
 | `OpenVINO/Qwen2.5-1.5B-Instruct-int4-ov` | text_generation | Pre-converted IR — fast start |
 | `OpenVINO/Qwen3-1.7B-int4-ov` | text_generation | Pre-converted IR — fast start |
 | `OpenVINO/Qwen3-8B-int4-ov` | text_generation | Pre-converted IR — fastest start at 8B |
-| `meta-llama/Llama-3.2-1B-Instruct` | text_generation | int4, `llama3` tool parser |
 | `Qwen/Qwen2.5-Coder-14B-Instruct` | text_generation | int4, `hermes3` tool parser |
 | `Qwen/Qwen3-Coder-30B-A3B-Instruct` | text_generation | int4, `hermes3` tool parser |
 | `Qwen/Qwen3-30B-A3B-Instruct-2507` | text_generation | int4, `hermes3` tool parser |
-| `meta-llama/Llama-3.1-8B-Instruct` | text_generation | int4, `llama3` tool parser |
-| `meta-llama/Llama-3.2-3B-Instruct` | text_generation | int4, `llama3` tool parser |
 | `google/gemma-4-26B-A4B-it` | text_generation | int4 |
-| `deepseek-ai/DeepSeek-R1-Distill-Qwen-32B` | text_generation | int4 |
-| `deepseek-ai/DeepSeek-R1-Distill-Llama-8B` | text_generation | int4 |
-| `Qwen/Qwen3-1.7B`, `Qwen/Qwen3-4B-Instruct-2507` | text_generation | int4 |
-| `nvidia/Llama-3.1-Nemotron-Nano-4B-v1.1` | text_generation | int4, `llama3` tool parser |
+| `Qwen/Qwen3-1.7B`, `Qwen/Qwen2.5-Coder-7B-Instruct` | text_generation | int4 |
 | `BAAI/bge-base-en-v1.5` | embeddings | int8 |
 | `BAAI/bge-reranker-base` | rerank | int8 |
 
@@ -164,7 +158,7 @@ The `-Specdec` suffixed entries (e.g. `Qwen/Qwen2.5-Coder-14B-Instruct-Specdec`)
 | Port binding error | Check running containers: `docker ps`, ensure no duplicate model entries in `config.cfg` |
 | OpenVINO model stuck "starting" for a long time | Expected on first start — the checkpoint is being converted to IR. Watch progress: `docker logs -f agentic-ovms-<name>`. Use an `OpenVINO/*` model ID to skip conversion. |
 | OpenVINO model OOM-killed during first start | Conversion needs ~fp16-checkpoint memory. Raise `resources.memory` in `ovms-model-configs.yaml`, deploy fewer models at once, or use a pre-converted `OpenVINO/*` model. |
-| `openai/whisper-small` never becomes healthy | Speech-to-text is not an OVMS 2025.4 task — set `serving_engine=vllm` for speech models. |
+| `openai/whisper-small` never becomes healthy | Speech models are served with vLLM only in this Compose setup — set `serving_engine=vllm` for speech models. |
 
 ### Custom Model Configuration
 
@@ -237,13 +231,12 @@ tool_call_parser=qwen3_coder   # vLLM only
 deploy_docker_fresh=off
 
 # Optional services
-deploy_agenticai_plugin=off   # Flowise agent builder
 deploy_observability=off      # Langfuse LLM tracing (ClickHouse + MinIO)
 
 # Proxy (if needed)
 http_proxy=<http_proxy>
 https_proxy=<https_proxy>
-no_proxy=localhost,127.0.0.1,.genai-gateway,.redis,.postgres,.flowise
+no_proxy=localhost,127.0.0.1,.genai-gateway,.redis,.postgres
 ```
 
 Secrets are auto-generated and stored in `docker/vault.yml`.
@@ -257,7 +250,6 @@ Secrets are auto-generated and stored in `docker/vault.yml`.
 |---|---|---|
 | vLLM **or** OpenVINO Model Server | 2080+ | Model inference (one container per model, `serving_engine` selects which) |
 | LiteLLM | 4000 | API Gateway |
-| Flowise | 3000 | Agent builder |
 | Langfuse | 3002 | LLM tracing (optional) |
 
 ---
@@ -266,7 +258,6 @@ Secrets are auto-generated and stored in `docker/vault.yml`.
 
 | Service | URL |
 |---|---|
-| Flowise | `http://localhost:3000` |
 | LiteLLM | `http://localhost:4000` |
 | vLLM (`serving_engine=vllm`) | `http://localhost:2080/v1` |
 | OpenVINO Model Server (`serving_engine=openvino`) | `http://localhost:2080/v3` |
@@ -274,37 +265,6 @@ Secrets are auto-generated and stored in `docker/vault.yml`.
 
 Service credentials (databases, API keys) are in `docker/.env`, generated from
 `docker/vault.yml`.
-
-### Flowise First-Time Setup
-
-Flowise has no environment-based admin bootstrap: the first administrator is created in the
-browser on the **Setup Account** page, and that creation request is *unauthenticated* —
-whoever submits it first becomes the sole organization owner, and everyone after them is
-rejected with `You can only have one organization`.
-
-So port 3000 is published on **loopback only**. Open `http://localhost:3000` on the Docker
-host and complete Setup Account. Browsing from another machine? Tunnel rather than
-publishing the port:
-
-```bash
-ssh -L 3000:127.0.0.1:3000 <user>@<docker-host>
-```
-
-Once the owner exists, any later `deploy.sh` run detects it and sets
-`DENYLIST_URLS=/api/v1/account/register`, closing the endpoint for good. No manual step is
-required, and nothing is lost: in open-source mode that endpoint only ever succeeds for the
-first organization.
-
-To publish the port on all interfaces anyway — only after Setup Account is done, and only
-if the host is on a trusted network — set in `docker/.env`:
-
-```properties
-FLOWISE_BIND_ADDR=0.0.0.0
-```
-
-> ⚠ Clear `FLOWISE_DENYLIST_URLS` in `docker/.env` if you ever set
-> `FLOWISE_EE_LICENSE_KEY`. Flowise Enterprise reuses that same endpoint to let invited
-> users complete their signup with an invite code.
 
 ---
 
@@ -322,10 +282,10 @@ Per-service users/passwords are auto-generated into `docker/.env` (source: `dock
 ```bash
 source docker/.env
 
-# Postgres (swap PGVECTOR_* for LITELLM_DB_*, FLOWISE_DB_*, LANGFUSE_DB_*, or POSTGRES_ADMIN_PASSWORD)
+# Postgres (swap PGVECTOR_* for LITELLM_DB_*, LANGFUSE_DB_*, or POSTGRES_ADMIN_PASSWORD)
 psql "postgresql://${PGVECTOR_USER}:${PGVECTOR_PASSWORD}@localhost:5432/${PGVECTOR_DB}"
 
-# Redis (swap REDIS_PASSWORD/user "admin" for LITELLM_REDIS_PASSWORD, FLOWISE_REDIS_PASSWORD, or LANGFUSE_REDIS_PASSWORD)
+# Redis (swap REDIS_PASSWORD/user "admin" for LITELLM_REDIS_PASSWORD or LANGFUSE_REDIS_PASSWORD)
 redis-cli -h localhost -p 6379 -a "${REDIS_PASSWORD}"
 ```
 

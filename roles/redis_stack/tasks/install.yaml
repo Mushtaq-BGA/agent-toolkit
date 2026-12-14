@@ -66,18 +66,17 @@
     wait: true
     timeout: "10m0s"
     values:
-      # Overrides go under the subchart name (redis-stack-server), not "redis".
-      redis-stack-server:
-        redis_stack_server:
-          image: "{{ redis_stack_image }}"
-          tag: "{{ redis_stack_tag }}"
-          storage_class: "{{ redis_stack_storage_class }}"
-          storage: "{{ redis_stack_persistence_size }}"
-          auth:
-            enabled: "{{ redis_stack_auth_enabled | bool }}"
-            password: "{{ _redis_pw }}"
-          networkPolicy:
-            meshPort: 15008   # Istio ambient HBONE
+      image:
+        repository: "{{ redis_stack_image }}"
+        tag: "{{ redis_stack_tag }}"
+      persistence:
+        storageClassName: "{{ redis_stack_storage_class }}"
+        size: "{{ redis_stack_persistence_size }}"
+      auth:
+        enabled: "{{ redis_stack_auth_enabled | bool }}"
+        password: "{{ _redis_pw }}"
+      networkPolicy:
+        meshPort: 15008   # Istio ambient HBONE
   register: _redis_helm
   no_log: true
   ignore_errors: true
@@ -94,8 +93,7 @@
     kind: Pod
     namespace: "{{ redis_stack_namespace }}"
     label_selectors:
-      # The vendored redis-stack-server chart labels pods `app: redis-stack-server`
-      # (not the standard app.kubernetes.io/instance).
+      # The chart's StatefulSet selector is `app: redis-stack-server` (kept for in-place upgrades).
       - app=redis-stack-server
   register: _redis_pods
   until:

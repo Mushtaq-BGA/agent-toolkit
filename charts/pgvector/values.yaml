@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 image:
   repository: pgvector/pgvector
-  tag: pg16
+  tag: 0.8.7-pg16    # pgvector 0.8.7 on PostgreSQL 16; same image as the floating pg16 tag on 2026-12-01
   pullPolicy: IfNotPresent
 
 auth:

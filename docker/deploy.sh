@@ -72,7 +72,6 @@ done
 _dcfg() { grep "^${1}=" "${DOCKER_CFG}" 2>/dev/null | cut -d= -f2- | sed 's/#.*//' | tr -d '[:space:]' || true; }
 
 if [[ "${#PROFILES[@]}" -eq 0 && -f "${DOCKER_CFG}" ]]; then
-    [[ "$(_dcfg deploy_agenticai_plugin)" == "on" ]] && PROFILES+=(flowise)
     [[ "$(_dcfg deploy_observability)"    == "on" ]] && PROFILES+=(observability)
 fi
 
@@ -369,7 +368,7 @@ if [[ "${DO_DOWN}" == "true" ]]; then
     COMPOSE_CMD="${DOCKER_COMPOSE_CMD} -f ${COMPOSE_FILE}"
     [[ -f "${ENV_FILE}" ]] && COMPOSE_CMD+=" --env-file ${ENV_FILE}"
     # Always include all known profiles so their volumes are also removed
-    for p in flowise observability; do
+    for p in observability; do
         COMPOSE_CMD+=" --profile ${p}"
     done
     info "Stopping containers and removing all volumes (passwords are regenerated on each deploy)..."
@@ -529,10 +528,6 @@ LITELLM_DB_PASSWORD=$(_vault litellm_db_password)
 [[ -z "${LITELLM_DB_PASSWORD}" ]] && LITELLM_DB_PASSWORD=$(_vault postgresql_password)
 [[ -z "${LITELLM_DB_PASSWORD}" ]] && die "LITELLM_DB_PASSWORD not found in vault.yml. Please regenerate vault.yml by running: bash docker/scripts/generate-vault-secrets.sh"
 
-FLOWISE_DB_PASSWORD=$(_vault flowise_db_password)
-[[ -z "${FLOWISE_DB_PASSWORD}" ]] && FLOWISE_DB_PASSWORD=$(_vault agenticai_postgres_password)
-[[ -z "${FLOWISE_DB_PASSWORD}" ]] && die "FLOWISE_DB_PASSWORD not found in vault.yml. Please regenerate vault.yml by running: bash docker/scripts/generate-vault-secrets.sh"
-
 # Redis — admin + per-service ACL passwords (all from vault)
 REDIS_PASSWORD=$(_vault redis_password)
 [[ -z "${REDIS_PASSWORD}" ]] && die "REDIS_PASSWORD not found in vault.yml. Please regenerate vault.yml by running: bash docker/scripts/generate-vault-secrets.sh"
@@ -540,25 +535,8 @@ REDIS_PASSWORD=$(_vault redis_password)
 LITELLM_REDIS_PASSWORD=$(_vault litellm_redis_password)
 [[ -z "${LITELLM_REDIS_PASSWORD}" ]] && die "LITELLM_REDIS_PASSWORD not found in vault.yml. Please regenerate vault.yml by running: bash docker/scripts/generate-vault-secrets.sh"
 
-FLOWISE_REDIS_PASSWORD=$(_vault flowise_redis_password)
-[[ -z "${FLOWISE_REDIS_PASSWORD}" ]] && die "FLOWISE_REDIS_PASSWORD not found in vault.yml. Please regenerate vault.yml by running: bash docker/scripts/generate-vault-secrets.sh"
-
 LANGFUSE_REDIS_PASSWORD=$(_vault langfuse_redis_password)
 [[ -z "${LANGFUSE_REDIS_PASSWORD}" ]] && die "LANGFUSE_REDIS_PASSWORD not found in vault.yml. Please regenerate vault.yml by running: bash docker/scripts/generate-vault-secrets.sh"
-
-FLOWISE_API_KEY=$(_vault flowise_api_key)               # may be empty — set after first run
-
-# NOTE: Flowise 3.1.2 has NO environment-based admin bootstrap — the image contains no
-# reference to FLOWISE_ADMIN_EMAIL/FLOWISE_ADMIN_PASSWORD, and its `user` CLI can only
-# reset the password of an already-existing account.  The first owner is therefore
-# created by a human through the UI's "Setup Account" page on first run.  Those two
-# vault keys are intentionally NOT propagated to .env or the container: writing
-# credentials that nothing consumes implies a pre-provisioned admin that does not exist.
-FLOWISE_API_KEY=$(_vault flowise_api_key)               # may be empty — set after first run
-
-# Loopback-only publish address for Flowise (see docker-compose.yml).  Override in
-# config.cfg / environment only after first-time setup has been completed.
-FLOWISE_BIND_ADDR="${FLOWISE_BIND_ADDR:-127.0.0.1}"
 
 PGVECTOR_PASSWORD=$(_vault pgvector_password)
 [[ -z "${PGVECTOR_PASSWORD}" ]] && die "PGVECTOR_PASSWORD not found in vault.yml. Please regenerate vault.yml by running: bash docker/scripts/generate-vault-secrets.sh"
@@ -586,12 +564,6 @@ MINIO_ROOT_USER="${MINIO_ROOT_USER:-minio}"  # Username can have a default
 MINIO_ROOT_PASSWORD=$(_vault minio_secret)
 [[ -z "${MINIO_ROOT_PASSWORD}" ]] && die "MINIO_ROOT_PASSWORD not found in vault.yml. Please regenerate vault.yml by running: bash docker/scripts/generate-vault-secrets.sh"
 
-# Preserve existing FLOWISE_API_KEY if .env exists
-if [[ -f "${ENV_FILE}" ]]; then
-    _existing_key=$(grep '^FLOWISE_API_KEY=' "${ENV_FILE}" 2>/dev/null | cut -d= -f2- | tr -d '"' || true)
-    [[ -z "${FLOWISE_API_KEY}" && -n "${_existing_key}" ]] && FLOWISE_API_KEY="${_existing_key}"
-fi
-
 # Secrets from vault (stable across redeploys)
 LANGFUSE_NEXTAUTH_SECRET=$(_vault langfuse_nextauth_secret)
 LANGFUSE_NEXTAUTH_SECRET="${LANGFUSE_NEXTAUTH_SECRET:-$(openssl rand -hex 16 2>/dev/null || true)}"
@@ -606,7 +578,6 @@ cat > "${DOCKER_DIR}/redis/acl.conf" << ACLEOF
 user default off nopass nocommands
 user admin on #$(_sha256 "${REDIS_PASSWORD}") ~* &* +@all
 user litellm on #$(_sha256 "${LITELLM_REDIS_PASSWORD}") ~* &* +@all
-user flowise on #$(_sha256 "${FLOWISE_REDIS_PASSWORD}") ~* &* +@all
 user langfuse on #$(_sha256 "${LANGFUSE_REDIS_PASSWORD}") ~* &* +@all
 ACLEOF
 chmod 600 "${DOCKER_DIR}/redis/acl.conf"
@@ -628,7 +599,6 @@ cat > "${DOCKER_DIR}/postgres/init.sql" << SQLEOF
 -- Per-service roles (users)
 -- =======================================================
 CREATE USER litellm   WITH PASSWORD '${LITELLM_DB_PASSWORD}';
-CREATE USER flowise   WITH PASSWORD '${FLOWISE_DB_PASSWORD}';
 CREATE USER langfuse  WITH PASSWORD '${LANGFUSE_DB_PASSWORD}';
 CREATE USER agentuser WITH PASSWORD '${PGVECTOR_PASSWORD}';
 
@@ -636,7 +606,6 @@ CREATE USER agentuser WITH PASSWORD '${PGVECTOR_PASSWORD}';
 -- Per-service databases (each owned by its user)
 -- =======================================================
 CREATE DATABASE litellm  OWNER litellm;
-CREATE DATABASE flowisedb OWNER flowise;
 CREATE DATABASE langfuse  OWNER langfuse;
 CREATE DATABASE agentdb   OWNER agentuser;
 
@@ -644,7 +613,6 @@ CREATE DATABASE agentdb   OWNER agentuser;
 -- Revoke public connection access (defence-in-depth)
 -- =======================================================
 REVOKE CONNECT ON DATABASE litellm   FROM PUBLIC;
-REVOKE CONNECT ON DATABASE flowisedb FROM PUBLIC;
 REVOKE CONNECT ON DATABASE langfuse  FROM PUBLIC;
 REVOKE CONNECT ON DATABASE agentdb   FROM PUBLIC;
 
@@ -660,7 +628,7 @@ chmod 644 "${DOCKER_DIR}/postgres/init.sql"
 # without routing through the corporate proxy. We also export the variable so
 # that docker compose (invoked below) uses this value even when the host shell
 # already has $NO_PROXY set from /etc/environment or similar system-wide files.
-_docker_services="flowise,litellm,vllm,ovms,pgvector,langfuse-web,redis,postgres,clickhouse,minio"
+_docker_services="litellm,vllm,ovms,pgvector,langfuse-web,redis,postgres,clickhouse,minio"
 _model_containers=$(get_model_container_names)
 NO_PROXY="${NO_PROXY:+${NO_PROXY},}localhost,127.0.0.1,${_docker_services},${_model_containers}"
 export NO_PROXY
@@ -668,12 +636,6 @@ export NO_PROXY
 # Capture old NO_PROXY from existing .env before overwriting (to detect env changes that require litellm recreate)
 _litellm_no_proxy_before=""
 [[ -f "${ENV_FILE}" ]] && _litellm_no_proxy_before=$(grep '^NO_PROXY=' "${ENV_FILE}" 2>/dev/null | cut -d= -f2-)
-
-# Preserve the Flowise registration lockdown across redeploys.  Empty on a fresh
-# deployment (the admin still has to create the owner account); set to the register
-# endpoint by the post-start reconcile below once an owner exists.
-FLOWISE_DENYLIST_URLS=""
-[[ -f "${ENV_FILE}" ]] && FLOWISE_DENYLIST_URLS=$(grep '^FLOWISE_DENYLIST_URLS=' "${ENV_FILE}" 2>/dev/null | cut -d= -f2-)
 
 # Write .env
 cat > "${ENV_FILE}" << EOF
@@ -698,18 +660,7 @@ LITELLM_DB_NAME=litellm
 # Redis — admin (health checks) + per-service ACL passwords
 REDIS_PASSWORD="${REDIS_PASSWORD}"
 LITELLM_REDIS_PASSWORD="${LITELLM_REDIS_PASSWORD}"
-FLOWISE_REDIS_PASSWORD="${FLOWISE_REDIS_PASSWORD}"
 LANGFUSE_REDIS_PASSWORD="${LANGFUSE_REDIS_PASSWORD}"
-
-# Flowise host publish address — loopback by default so that an instance with an empty
-# database is not reachable from an untrusted network before its owner account exists.
-FLOWISE_BIND_ADDR=${FLOWISE_BIND_ADDR}
-# Set to /api/v1/account/register once the owner exists (managed by deploy.sh).
-FLOWISE_DENYLIST_URLS=${FLOWISE_DENYLIST_URLS}
-FLOWISE_DB_USER=flowise
-FLOWISE_DB_PASSWORD="${FLOWISE_DB_PASSWORD}"
-FLOWISE_DB_NAME=flowisedb
-FLOWISE_API_KEY="${FLOWISE_API_KEY}"
 
 PGVECTOR_USER=agentuser
 PGVECTOR_PASSWORD="${PGVECTOR_PASSWORD}"
@@ -837,7 +788,6 @@ print_deployment_config() {
     # Components
     echo -e "${CYAN}── Components ─────────────────────────────────────────${NC}"
     echo "  GenAI Gateway (LiteLLM)  : on"
-    echo "  Flowise                  : on"
     echo "  Consumer Portal          : on"
     echo "  PostgreSQL + pgvector    : on"
     echo "  Redis Stack              : on"
@@ -874,7 +824,7 @@ check_system_resources() {
     local models=$(get_model_list)
     IFS=',' read -ra _MODEL_LIST <<< "$models"
     local model_count=${#_MODEL_LIST[@]}
-    local base_memory=8  # Base services (litellm, flowise, etc.)
+    local base_memory=8  # Base services (litellm, postgres, redis, etc.)
     local model_memory=$((model_count * 80))  # ~80GB per model
 
     local required_memory=$((base_memory + model_memory))
@@ -1027,56 +977,6 @@ elif [[ -n "${_litellm_config_hash_after}" && "${_litellm_config_hash_before}" !
 fi
 
 # ---------------------------------------------------------------------------
-# Post-start: Flowise first-boot protection (flowise profile)
-# ---------------------------------------------------------------------------
-# Flowise 3.1.2 creates its first organization owner through an UNAUTHENTICATED
-# POST /api/v1/account/register.  Only the first caller to reach that endpoint can ever
-# become the owner — every later attempt is refused with "You can only have one
-# organization" — so that account needs to be claimed by the administrator.  Two
-# measures, applied here:
-#   1. Flowise is published on loopback only (FLOWISE_BIND_ADDR), so an instance with
-#      an empty database is not reachable from an untrusted network.
-#   2. Once an owner exists, /api/v1/account/register is dropped from Flowise's public
-#      whitelist via DENYLIST_URLS so the endpoint cannot be reached at all.
-# Step 2 costs no functionality in open-source mode: that endpoint only ever succeeds
-# for the first organization and returns 400 for every later caller, authenticated or
-# not.  It MUST be reverted if FLOWISE_EE_LICENSE_KEY is ever set, because Enterprise
-# mode reuses the same endpoint for invited users completing their signup.
-FLOWISE_SETUP_PENDING=0
-if [[ " ${PROFILES[*]} " =~ " flowise " ]]; then
-    info "Flowise: checking first-boot state..."
-    for i in $(seq 1 36); do
-        if ${DOCKER_CMD} exec agentic-flowise curl -sf http://localhost:3000/api/v1/ping &>/dev/null 2>&1; then
-            break
-        fi
-        sleep 5
-    done
-
-    # Does an owner already exist?  No output (table absent on a fresh database) => no.
-    _flowise_orgs=$(${DOCKER_CMD} exec -e PGPASSWORD="${FLOWISE_DB_PASSWORD}" agentic-postgres \
-        psql -U "${FLOWISE_DB_USER:-flowise}" -d "${FLOWISE_DB_NAME:-flowisedb}" \
-        -tAc "SELECT count(*) FROM organization" 2>/dev/null | tr -d '[:space:]' || true)
-    [[ "${_flowise_orgs}" =~ ^[0-9]+$ ]] || _flowise_orgs=0
-
-    if [[ "${_flowise_orgs}" -gt 0 ]]; then
-        if [[ "${FLOWISE_DENYLIST_URLS}" != "/api/v1/account/register" ]]; then
-            info "Flowise: owner account found — closing the registration endpoint..."
-            sed -i 's|^FLOWISE_DENYLIST_URLS=.*|FLOWISE_DENYLIST_URLS=/api/v1/account/register|' "${ENV_FILE}"
-            if eval "${DOCKER_COMPOSE_CMD} -f ${COMPOSE_FILE} --env-file ${ENV_FILE} --profile flowise up -d --force-recreate flowise"; then
-                ok "Flowise: registration endpoint closed"
-            else
-                warn "Flowise: could not recreate container to apply the lockdown (non-fatal)"
-            fi
-        else
-            ok "Flowise: registration endpoint already closed"
-        fi
-    else
-        FLOWISE_SETUP_PENDING=1
-        info "Flowise: no owner account yet — claim it in the UI (see summary below)"
-    fi
-fi
-
-# ---------------------------------------------------------------------------
 # Post-start: create MinIO langfuse bucket (observability profile)
 # ---------------------------------------------------------------------------
 if [[ " ${PROFILES[*]} " =~ " observability " ]]; then
@@ -1104,11 +1004,6 @@ echo -e "${BLUE}═════════════════════�
 echo -e "${GREEN}  Agentic AI Stack — Deployed Successfully!${NC}"
 echo -e "${BLUE}═══════════════════════════════════════════════════════${NC}"
 echo ""
-for p in "${PROFILES[@]:-}"; do
-    case "${p}" in
-        flowise) echo "  Flowise Admin    : http://localhost:3000  (bound to ${FLOWISE_BIND_ADDR})" ;;
-    esac
-done
 echo "  LiteLLM UI       : http://localhost:4000"
 for p in "${PROFILES[@]:-}"; do
     case "${p}" in
@@ -1117,22 +1012,6 @@ for p in "${PROFILES[@]:-}"; do
             ;;
     esac
 done
-if [[ "${FLOWISE_SETUP_PENDING}" -eq 1 ]]; then
-    echo ""
-    echo -e "${YELLOW}── Flowise first-time setup ───────────────────────────────────${NC}"
-    echo "  Flowise has no owner account yet.  The first caller to reach port 3000"
-    echo "  becomes the sole organization owner, so claim it before anyone else:"
-    echo ""
-    echo -e "    1. Open ${CYAN}http://localhost:3000${NC} on this machine."
-    echo "       Browsing from elsewhere? Tunnel rather than publishing the port:"
-    echo -e "         ${CYAN}ssh -L 3000:127.0.0.1:3000 <user>@$(hostname -f 2>/dev/null || hostname)${NC}"
-    echo "    2. Complete the \"Setup Account\" page (name, email, password)."
-    echo ""
-    echo "  The port is bound to ${FLOWISE_BIND_ADDR}, so only this host can reach it."
-    echo "  Nothing further is required.  Any later run of this script will notice"
-    echo "  the owner exists and close the registration endpoint for good."
-    echo -e "${YELLOW}──────────────────────────────────────────────────────────────${NC}"
-fi
 echo ""
 echo "  Logs: docker compose -f docker/docker-compose.yml logs -f [service]"
 echo "  Stop+clean: bash docker/deploy.sh --down"

@@ -1,13 +1,12 @@
+# Copyright (C) 2025-2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
 apiVersion: v2
 name: redis
 description: Standalone Redis 8 (search, JSON, SVS-VAMANA vector index) for shared use by agentic workloads
 type: application
-version: 0.1.0
+version: 0.3.0
 appVersion: "8.10.3"
 keywords:
   - redis
   - memory
   - vector-search
-# redis-stack-server is vendored locally in charts/redis-stack-server/
-# (patched to support affinity + tolerations for node scheduling).
-# Do NOT add it back as a Helm dependency — helm dep update would overwrite the patch.

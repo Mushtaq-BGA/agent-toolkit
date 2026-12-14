@@ -19,7 +19,7 @@ cluster:
 
   # Ray container image — version must match the ray[default] package installed
   # in any client that connects.
-  rayImage: rayproject/ray:2.40.0-py312
+  rayImage: rayproject/ray:2.60.1-py312
 
   # ---------------------------------------------------------------------------
   # Head node — acts as coordinator / scheduler only.

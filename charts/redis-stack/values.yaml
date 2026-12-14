@@ -1,4 +1,5 @@
-
+# Copyright (C) 2025-2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
 # ---------------------------------------------------------------------------
 # Standalone Redis 8 — shared memory backend for agentic workloads
 #
@@ -16,31 +17,59 @@
 #
 # ---------------------------------------------------------------------------
 
-redis-stack-server:
-  redis_stack_server:
-    # Leave storage_class empty to use the cluster's default StorageClass automatically.
-    # Override via --set "redis-stack-server.redis_stack_server.storage_class=<name>" if needed.
-    storage_class: ""
-    storage: 4Gi
-    auth:
-      # Required: set via --set or a custom values file. Do not use defaults in
-      # production. deploy_redis_controller reads this from vault.yml.
-      enabled: true
-      password: ""
-    service:
-      # Keep this ClusterIP. NodePort would publish Redis on every node IP.
-      type: ClusterIP
-    networkPolicy:
-      enabled: true
-      # Empty = any in-cluster pod may connect. List namespaces to restrict.
-      allowedNamespaces: []
-    # Placement is left to the scheduler (AI Solutions applies workload-class
-    # node labels/affinity at the platform layer).
-    affinity: {}
-    tolerations:
-      - key: "node-role.kubernetes.io/control-plane"
-        operator: "Exists"
-        effect: "NoSchedule"
-      - key: "node-role.kubernetes.io/master"
-        operator: "Exists"
-        effect: "NoSchedule"
+# Name of the Service, StatefulSet and NetworkPolicy, and prefix of the
+# `<name>-credentials` Secret. Clients and the redis_stack role use these names,
+# and a StatefulSet selector cannot change on upgrade, so keep it as is.
+name: redis-stack-server
+
+# Official open-source Redis 8: search (with the SVS-VAMANA vector index), JSON,
+# Bloom and TimeSeries are built in.
+image:
+  repository: redis
+  tag: "8.10.3"
+  pullPolicy: Always
+
+# The redis image switches to its `redis` user only when started as root; the
+# container drops every capability, so start it as that user directly.
+securityContext:
+  runAsUser: 999
+  runAsGroup: 999
+  fsGroup: 999
+
+port: 6379
+replicas: 1
+
+auth:
+  # Required: set the password via --set or a custom values file. There is no
+  # default. The redis_stack role reads it from the existing Secret or vault.yml.
+  enabled: true
+  password: ""
+
+persistence:
+  # Empty = use the cluster's default StorageClass.
+  storageClassName: ""
+  size: 4Gi
+
+service:
+  # Keep this ClusterIP. NodePort would publish Redis on every node IP.
+  type: ClusterIP
+
+networkPolicy:
+  enabled: true
+  # Empty = any in-cluster pod may connect. List namespaces to restrict.
+  allowedNamespaces: []
+  # Extra port to admit for meshed clients (Istio ambient HBONE is 15008). Empty = none.
+  meshPort: ""
+
+resources: {}
+
+# Placement is left to the scheduler; Toolkit Manager applies workload-class
+# node labels and affinity at the platform layer.
+affinity: {}
+tolerations:
+  - key: "node-role.kubernetes.io/control-plane"
+    operator: "Exists"
+    effect: "NoSchedule"
+  - key: "node-role.kubernetes.io/master"
+    operator: "Exists"
+    effect: "NoSchedule"

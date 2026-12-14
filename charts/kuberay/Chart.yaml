@@ -11,7 +11,7 @@ description: >
   enabling single-node and multi-node configurations without touching YAML.
 type: application
 version: 0.1.0
-appVersion: "2.40.0"
+appVersion: "2.60.1"
 keywords:
   - ray
   - distributed

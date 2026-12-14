@@ -30,7 +30,6 @@ echo "🔧 Generating Docker deployment secrets..."
 # -------------------------------------------------------------------------
 POSTGRES_ADMIN_PASSWORD="$(_pass 20)"        # postgres superuser (healthchecks / ops)
 LITELLM_DB_PASSWORD="$(_pass 20)"
-FLOWISE_DB_PASSWORD="$(_pass 20)"
 LANGFUSE_DB_PASSWORD="$(_pass 20)"
 PGVECTOR_PASSWORD="$(_pass 20)"               # agentuser on agentdb (vector store)
 
@@ -46,20 +45,7 @@ POSTGRESQL_PASSWORD="${LITELLM_DB_PASSWORD}"   # k8s compat alias (same value)
 # ---------------------------------------------------------------------------
 REDIS_PASSWORD="$(_pass 20)"           # admin user (health checks / ops)
 LITELLM_REDIS_PASSWORD="$(_pass 20)"
-FLOWISE_REDIS_PASSWORD="$(_pass 20)"
 LANGFUSE_REDIS_PASSWORD="$(_pass 20)"
-
-# ---------------------------------------------------------------------------
-# Flowise — Agent Builder
-# ---------------------------------------------------------------------------
-# No admin credentials are generated here on purpose.  Flowise 3.1.2 has no
-# environment-based admin bootstrap (the image contains no reference to
-# FLOWISE_ADMIN_EMAIL / FLOWISE_ADMIN_PASSWORD, and its `user` CLI can only reset
-# the password of an existing account).  The owner is created by an administrator
-# through the UI's "Setup Account" page on first run, over a loopback-bound port.
-# Generating credentials that nothing consumes would imply a pre-provisioned admin
-# that does not exist.  See docker/README.md.
-AGENTICAI_POSTGRES_PASSWORD="${FLOWISE_DB_PASSWORD}"  # k8s compat alias (same value)
 
 # ---------------------------------------------------------------------------
 # Consumer Portal
@@ -105,30 +91,21 @@ postgres_admin_password: "${POSTGRES_ADMIN_PASSWORD}"
 
 # Per-service database users
 litellm_db_password: "${LITELLM_DB_PASSWORD}"
-flowise_db_password: "${FLOWISE_DB_PASSWORD}"
 langfuse_db_password: "${LANGFUSE_DB_PASSWORD}"
 pgvector_password: "${PGVECTOR_PASSWORD}"
 
 # k8s compatibility aliases (same values)
 postgresql_password: "${POSTGRESQL_PASSWORD}"
-agenticai_postgres_password: "${AGENTICAI_POSTGRES_PASSWORD}"
 
 # ---------------------------------------------------------------------------
 # Redis — admin + per-service ACL passwords
 # admin:         health checks and operational access
 # litellm:       routing cache
-# flowise:       BullMQ job queue
 # langfuse:      event/trace queue
 # ---------------------------------------------------------------------------
 redis_password: "${REDIS_PASSWORD}"
 litellm_redis_password: "${LITELLM_REDIS_PASSWORD}"
-flowise_redis_password: "${FLOWISE_REDIS_PASSWORD}"
 langfuse_redis_password: "${LANGFUSE_REDIS_PASSWORD}"
-
-# ---------------------------------------------------------------------------
-# Flowise — Agent Builder
-# ---------------------------------------------------------------------------
-# Owner account is created interactively on first run — see note above.
 
 # ---------------------------------------------------------------------------
 # Consumer Portal

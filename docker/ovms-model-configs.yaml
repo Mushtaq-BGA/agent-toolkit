@@ -68,6 +68,7 @@
 
 models:
   "google/gemma-4-26B-A4B-it":
+    source_model: "OpenVINO/gemma-4-26b-a4b-it-int4-ov"
     served_name: "google-gemma-4-26b-a4b-it"
     task: text_generation
     weight_format: int4
@@ -78,68 +79,8 @@ models:
       - "256"
     resources:
       memory: "128g"
-  "meta-llama/Llama-3.1-8B-Instruct":
-    served_name: "llama-3-1-8b-instruct"
-    task: text_generation
-    weight_format: int4
-    tool_parser: llama3
-    extra_args:
-      - "--cache_size"
-      - "12"
-      - "--max_num_seqs"
-      - "256"
-    resources:
-      memory: "64g"
-  "meta-llama/Llama-3.1-8B-Instruct-Specdec":
-    served_name: "llama-3-1-8b-instruct-specdec"
-    source_model: "meta-llama/Llama-3.1-8B-Instruct"
-    task: text_generation
-    weight_format: int4
-    tool_parser: llama3
-    extra_args:
-      - "--cache_size"
-      - "12"
-      - "--max_num_seqs"
-      - "256"
-    speculative_decoding:
-      draft_model: "meta-llama/Llama-3.2-1B-Instruct"
-    resources:
-      memory: "80g"
-  "meta-llama/Llama-3.2-3B-Instruct":
-    served_name: "llama-3-2-3b-instruct"
-    task: text_generation
-    weight_format: int4
-    tool_parser: llama3
-    extra_args:
-      - "--cache_size"
-      - "8"
-      - "--max_num_seqs"
-      - "256"
-    resources:
-      memory: "32g"
-  "deepseek-ai/DeepSeek-R1-Distill-Qwen-32B":
-    served_name: "deepseek-r1-distill-qwen-32b"
-    task: text_generation
-    weight_format: int4
-    extra_args:
-      - "--cache_size"
-      - "20"
-      - "--max_num_seqs"
-      - "256"
-    resources:
-      memory: "128g"
-  "deepseek-ai/DeepSeek-R1-Distill-Llama-8B":
-    served_name: "deepseek-r1-distill-llama-8b"
-    task: text_generation
-    weight_format: int4
-    extra_args:
-      - "--cache_size"
-      - "12"
-      - "--max_num_seqs"
-      - "256"
-    resources:
-      memory: "64g"
   "Qwen/Qwen3-1.7B":
+    source_model: "OpenVINO/Qwen3-1.7B-int4-ov"
     served_name: "qwen3-1-7b"
     task: text_generation
     weight_format: int4
@@ -153,19 +94,8 @@ models:
       - "qwen3"
     resources:
       memory: "32g"
-  "Qwen/Qwen3-4B-Instruct-2507":
-    served_name: "qwen3-4b-instruct-2507"
-    task: text_generation
-    weight_format: int4
-    tool_parser: hermes3
-    extra_args:
-      - "--cache_size"
-      - "8"
-      - "--max_num_seqs"
-      - "256"
-    resources:
-      memory: "32g"
   "Qwen/Qwen2.5-Coder-7B-Instruct":
+    source_model: "OpenVINO/Qwen2.5-Coder-7B-Instruct-int4-ov"
     served_name: "qwen2-5-coder-7b-instruct"
     task: text_generation
     weight_format: int4
@@ -178,6 +108,7 @@ models:
     resources:
       memory: "64g"
   "Qwen/Qwen2.5-Coder-14B-Instruct":
+    source_model: "OpenVINO/Qwen2.5-Coder-14B-Instruct-int4-ov"
     served_name: "qwen2-5-coder-14b-instruct"
     task: text_generation
     weight_format: int4
@@ -190,8 +121,8 @@ models:
     resources:
       memory: "96g"
   "Qwen/Qwen2.5-Coder-14B-Instruct-Specdec":
+    source_model: "OpenVINO/Qwen2.5-Coder-14B-Instruct-int4-ov"
     served_name: "qwen2-5-coder-14b-instruct-specdec"
-    source_model: "Qwen/Qwen2.5-Coder-14B-Instruct"
     task: text_generation
     weight_format: int4
     tool_parser: hermes3
@@ -201,10 +132,11 @@ models:
       - "--max_num_seqs"
       - "256"
     speculative_decoding:
-      draft_model: "Qwen/Qwen2.5-Coder-0.5B-Instruct"
+      draft_model: "OpenVINO/Qwen2.5-Coder-0.5B-Instruct-int4-ov"
     resources:
       memory: "112g"
   "Qwen/Qwen3-Coder-30B-A3B-Instruct":
+    source_model: "OpenVINO/Qwen3-Coder-30B-A3B-Instruct-int4-ov"
     served_name: "qwen3-coder-30b-a3b-instruct"
     task: text_generation
     weight_format: int4
@@ -217,8 +149,8 @@ models:
     resources:
       memory: "128g"
   "Qwen/Qwen3-Coder-30B-A3B-Instruct-Specdec":
+    source_model: "OpenVINO/Qwen3-Coder-30B-A3B-Instruct-int4-ov"
     served_name: "qwen3-coder-30b-a3b-instruct-specdec"
-    source_model: "Qwen/Qwen3-Coder-30B-A3B-Instruct"
     task: text_generation
     weight_format: int4
     tool_parser: hermes3
@@ -228,10 +160,11 @@ models:
       - "--max_num_seqs"
       - "256"
     speculative_decoding:
-      draft_model: "Qwen/Qwen3-0.6B"
+      draft_model: "OpenVINO/Qwen3-0.6B-int4-ov"
     resources:
       memory: "128g"
   "Qwen/Qwen3-30B-A3B-Instruct-2507":
+    source_model: "OpenVINO/Qwen3-30B-A3B-Instruct-2507-int4-ov"
     served_name: "qwen3-30b-a3b-instruct-2507"
     task: text_generation
     weight_format: int4
@@ -243,36 +176,11 @@ models:
       - "256"
     resources:
       memory: "128g"
-  "nvidia/Llama-3.1-Nemotron-Nano-4B-v1.1":
-    served_name: "llama-3-1-nemotron-nano-4b-v1-1"
-    task: text_generation
-    weight_format: int4
-    tool_parser: llama3
-    extra_args:
-      - "--cache_size"
-      - "8"
-      - "--max_num_seqs"
-      - "256"
-    resources:
-      memory: "32g"
-  "meta-llama/Llama-3.2-1B-Instruct":
-    served_name: "llama-3-2-1b-instruct"
-    task: text_generation
-    weight_format: int4
-    tool_parser: llama3
-    extra_args:
-      - "--cache_size"
-      - "8"
-      - "--max_num_seqs"
-      - "256"
-    resources:
-      memory: "24g"
   # ---------------------------------------------------------------------------
   # Pre-converted IR models from the OpenVINO organization: no optimum-cli
   # export, so they start in minutes on a fraction of the memory a converted
   # model needs. The small ones are the quickest way to smoke-test the stack.
-  # Note: the OpenVINO org publishes no Llama-3.2 IR repos — for those, point
-  # models= at the meta-llama ID above and let OVMS convert it.
+  # Note: the OpenVINO org publishes no Llama IR repos — use serving_engine=vllm for those.
   # ---------------------------------------------------------------------------
   "OpenVINO/TinyLlama-1.1B-Chat-v1.0-int4-ov":
     served_name: "openvino-tinyllama-1-1b-chat-int4-ov"
@@ -322,6 +230,7 @@ models:
     resources:
       memory: "24g"
   "BAAI/bge-base-en-v1.5":
+    source_model: "OpenVINO/bge-base-en-v1.5-int8-ov"
     served_name: "bge-base-en-v1-5"
     task: embeddings
     weight_format: int8
@@ -332,6 +241,7 @@ models:
     resources:
       memory: "16g"
   "BAAI/bge-reranker-base":
+    source_model: "OpenVINO/bge-reranker-base-int8-ov"
     served_name: "bge-reranker-base"
     task: rerank
     weight_format: int8

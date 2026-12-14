@@ -1,6 +1,0 @@
-apiVersion: v2
-appVersion: 8.10.3
-description: A Helm chart for Kubernetes
-name: redis-stack-server
-type: application
-version: 0.4.21

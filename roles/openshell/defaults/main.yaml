@@ -4,7 +4,7 @@
 # =============================================================================
 # OpenShell Role Defaults
 # =============================================================================
-# NVIDIA OpenShell (https://github.com/NVIDIA/OpenShell) on top of Agent
+# OpenShell (https://github.com/ai-openshell/openshell) on top of Agent
 # Sandbox: a gateway that creates policy-enforced sandboxes as
 # agents.x-k8s.io Sandbox CRs (egress default-deny, L7 policy, Landlock,
 # seccomp, credential isolation) and a GenAI Gateway provider so sandboxes
@@ -15,9 +15,9 @@
 # =============================================================================
 
 # --- Versions ---
-openshell_chart_version: "0.1.6"   # oci://ghcr.io/nvidia/openshell/helm-chart version
-openshell_image_tag: "0.1.6"
-openshell_release_tag: "v0.1.6"    # GitHub release providing the openshell CLI
+openshell_chart_version: "0.1.10"  # oci://quay.io/ai-openshell/charts/openshell version
+openshell_image_tag: "0.1.10"
+openshell_release_tag: "v0.1.10"   # GitHub release providing the openshell CLI
 
 # StorageClass for sandbox workspace PVCs; empty = `local-path` when the cluster has it, else the default
 openshell_workspace_storage_class: ""
@@ -26,11 +26,11 @@ openshell_workspace_storage_class: ""
 openshell_namespace: "openshell-system"             # gateway (holds provider credentials)
 openshell_sandbox_namespace: "openshell-sandboxes"  # sandbox workload + supervisor pods
 openshell_release_name: "openshell"
-openshell_chart_ref: "oci://ghcr.io/nvidia/openshell/helm-chart"
+openshell_chart_ref: "oci://quay.io/ai-openshell/charts/openshell"   # moved from oci://ghcr.io/nvidia/openshell/helm-chart in 0.1.10
 helm_charts_base_openshell: "{{ role_path }}/../../charts/openshell"
 
 # CLI used from the control plane to register the GenAI Gateway provider
-openshell_cli_url: "https://github.com/NVIDIA/OpenShell/releases/download/{{ openshell_release_tag }}/openshell-x86_64-unknown-linux-musl.tar.gz"
+openshell_cli_url: "https://github.com/ai-openshell/openshell/releases/download/{{ openshell_release_tag }}/openshell-x86_64-unknown-linux-musl.tar.gz"
 # Empty = ~/.cache/eat/openshell-cli-<release tag> of the deploying user (mode 0700): private,
 # and versioned so a release bump fetches a matching CLI.
 openshell_cli_dir: ""

@@ -29,11 +29,9 @@ OUTPUT_FILE=""
 
 VLLM_IMAGE="vllm/vllm-openai-cpu:v0.28.0"
 
-# OVMS ships two image variants at every release: the plain image serves models
-# already in OpenVINO IR format, while -py additionally bundles optimum-cli so it
-# can convert and quantize any other HuggingFace checkpoint at pull time.
-OVMS_IMAGE="openvino/model_server:2025.4.1"
-OVMS_IMAGE_PY="openvino/model_server:2025.4.1-py"
+# One OVMS image, the same as Intel Inference Toolkit. It serves models already in
+# OpenVINO IR format; the -py (optimum-cli) image is not used.
+OVMS_IMAGE="openvino/model_server:2026.4.1"
 # OVMS runs as this uid; Docker creates named volumes root-owned, so the model
 # repository has to be handed over before the serving containers can pull into it.
 OVMS_UID=5000
@@ -444,19 +442,14 @@ get_ovms_source_model() {
     echo "$src"
 }
 
-# Models under the OpenVINO org are already in IR format, so the plain image can
-# serve them as-is. Everything else is converted with optimum-cli, which only
-# ships in the -py image.
+# Models under the OpenVINO org are already in IR format, which is all the OVMS
+# image serves (no -py / optimum-cli image, as in Intel Inference Toolkit).
 is_openvino_ir_model() {
     [[ "$1" == OpenVINO/* ]]
 }
 
 get_ovms_image() {
-    if is_openvino_ir_model "$1"; then
-        echo "$OVMS_IMAGE"
-    else
-        echo "$OVMS_IMAGE_PY"
-    fi
+    echo "$OVMS_IMAGE"
 }
 
 # Get environment variables for an OVMS model as Docker Compose YAML.
@@ -818,6 +811,23 @@ main() {
             exit 1
         fi
     done
+    # OVMS serves OpenVINO IR models only: stop before generating anything when a
+    # model (or its speculative-decoding draft) would need conversion.
+    if [[ "$SERVING_ENGINE" == "openvino" ]]; then
+        local _src _draft
+        for model_id in "${MODEL_ARRAY[@]}"; do
+            _src=$(get_ovms_source_model "$model_id")
+            _draft=$(yq eval ".models[\"${model_id}\"].speculative_decoding.draft_model" "$MODEL_CONFIGS" 2>/dev/null)
+            for _m in "$_src" "${_draft#null}"; do
+                [[ -z "$_m" ]] && continue
+                if ! is_openvino_ir_model "$_m"; then
+                    log_error "OVMS serves OpenVINO IR models only: '$_m' (for $model_id) is not an OpenVINO/* repo."
+                    log_error "Set source_model to an OpenVINO/* repo in docker/ovms-model-configs.yaml, or use serving_engine=vllm."
+                    exit 1
+                fi
+            done
+        done
+    fi
     log_success "All model IDs valid"
     echo
 

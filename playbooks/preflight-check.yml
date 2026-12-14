@@ -15,7 +15,7 @@
 # Results merge into one cumulative report across runs.
 #
 # Run from the enterprise-ai-solutions checkout, after `init agent-toolkit` (any time, before or after install):
-#   .venv/bin/ansible-playbook -i env/<name>/inventory/hosts.yaml ext/enterprise.agent-toolkit/playbooks/preflight-check.yml
+#   .venv/bin/ansible-playbook -i env/<name>/inventory/hosts.yaml ext/agent-toolkit/playbooks/preflight-check.yml
 # Reports: env/<name>/logs/health-report-latest.{json,html,txt}. Cluster checks report PENDING until the cluster exists.
 #
 # Reports only: the run does not stop on failures, so review the warning block and the report.

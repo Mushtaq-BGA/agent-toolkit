@@ -14,6 +14,6 @@ charts/
 
 1. Copy the chart directory here.
 2. Run `helm dependency build charts/<name>/` only if it declares subchart dependencies
-   in `Chart.yaml` (the vendored charts here embed their subcharts directly, so this is
-   usually not needed).
+   in `Chart.yaml` (the charts here have no subchart dependencies, so this is usually not needed).
+   Only add third-party chart code that has a license allowing Intel to use and redistribute it.
 3. Commit the full chart including any `charts/` subdirectory.

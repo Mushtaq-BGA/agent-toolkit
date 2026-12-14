@@ -1,8 +1,8 @@
 {#- Text summary of a health report (expects `report`, the parsed health-report JSON) -#}
 {%- set results = report.results | default([]) -%}
 {%- set current_layers = report.current_layers | default([]) -%}
-{%- set layer_order = ['e2e-inference', 'fabric', 'network', 'proxy', 'kubernetes', 'storage', 'ai-stack', 'wiring', 'gpu', 'kuberay', 'sandbox', 'flowise', 'platform-health', 'burn-quick', 'burn-extended'] -%}
-{%- set names = {'e2e-inference': 'End-to-end inference', 'fabric': 'Fabric verified', 'network': 'Network connectivity', 'proxy': 'Proxy configuration', 'kubernetes': 'Kubernetes cluster', 'storage': 'Storage (Ceph)', 'ai-stack': 'AI Stack services', 'wiring': 'Inter-component wiring', 'gpu': 'GPU readiness', 'kuberay': 'KubeRay', 'sandbox': 'Agent Sandbox', 'flowise': 'Agentic AI Plugin', 'platform-health': 'Platform health', 'burn-quick': 'Quick burn (infra)', 'burn-extended': 'Extended burn'} -%}
+{%- set layer_order = ['e2e-inference', 'fabric', 'network', 'proxy', 'kubernetes', 'storage', 'ai-stack', 'wiring', 'gpu', 'kuberay', 'sandbox', 'platform-health', 'burn-quick', 'burn-extended'] -%}
+{%- set names = {'e2e-inference': 'End-to-end inference', 'fabric': 'Fabric verified', 'network': 'Network connectivity', 'proxy': 'Proxy configuration', 'kubernetes': 'Kubernetes cluster', 'storage': 'Storage (Ceph)', 'ai-stack': 'AI Stack services', 'wiring': 'Inter-component wiring', 'gpu': 'GPU readiness', 'kuberay': 'KubeRay', 'sandbox': 'Agent Sandbox', 'platform-health': 'Platform health', 'burn-quick': 'Quick burn (infra)', 'burn-extended': 'Extended burn'} -%}
 {%- set prio = {'FAIL': 0, 'WARN': 1, 'PENDING': 2, 'OK': 3} -%}
 {%- set ns = namespace(lines=[], layers=[]) -%}
 {%- set st = {} -%}{%- set ev = {} -%}

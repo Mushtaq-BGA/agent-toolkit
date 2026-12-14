@@ -203,7 +203,7 @@
 {% set layer_order = [
   'e2e-inference', 'fabric', 'network', 'proxy', 'kubernetes',
   'storage', 'ai-stack', 'wiring', 'gpu', 'kuberay',
-  'sandbox', 'flowise', 'platform-health', 'burn-quick', 'burn-extended'
+  'sandbox', 'platform-health', 'burn-quick', 'burn-extended'
 ] %}
 
 {% set layer_names = {
@@ -218,7 +218,6 @@
   'gpu': 'GPU readiness',
   'kuberay': 'KubeRay',
   'sandbox': 'Agent Sandbox',
-  'flowise': 'Agentic AI Plugin',
   'platform-health': 'Platform health',
   'burn-quick': 'Quick burn (infra)',
   'burn-extended': 'Extended burn'
@@ -388,9 +387,6 @@
     {% endif %}
     {% if _endpoints.grafana_ui %}
       <tr><td style="padding: 0.3rem 1rem 0.3rem 0; color: var(--text-secondary); white-space: nowrap; vertical-align: top;">Grafana (metrics)</td><td style="padding: 0.3rem 0;"><a href="{{ _endpoints.grafana_ui | e }}" style="color: #0068b5;">{{ _endpoints.grafana_ui | e }}</a></td></tr>
-    {% endif %}
-    {% if _endpoints.flowise_ui %}
-      <tr><td style="padding: 0.3rem 1rem 0.3rem 0; color: var(--text-secondary); white-space: nowrap; vertical-align: top;">Flowise (agents)</td><td style="padding: 0.3rem 0;"><a href="{{ _endpoints.flowise_ui | e }}" style="color: #0068b5;">{{ _endpoints.flowise_ui | e }}</a></td></tr>
     {% endif %}
     {% if _endpoints.ray_dashboard %}
       <tr><td style="padding: 0.3rem 1rem 0.3rem 0; color: var(--text-secondary); white-space: nowrap; vertical-align: top;">Ray dashboard</td><td style="padding: 0.3rem 0;"><a href="{{ _endpoints.ray_dashboard | e }}" style="color: #0068b5;">{{ _endpoints.ray_dashboard | e }}</a></td></tr>
