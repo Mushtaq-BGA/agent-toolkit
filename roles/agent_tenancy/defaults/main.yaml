@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 ---
 # Workshop tenants: one credential per user that works for models and agent services.
-# litellm_vkey: a LiteLLM virtual key per user. jwt: a Keycloak user per user.
+# litellm_vkey: a LiteLLM virtual key per user. jwt: a Keycloak user and one long-lived JWT per user.
 agent_tenancy_auth_type: "{{ agent_api_auth_type | default(auth_type | default('jwt')) }}"
 agent_tenancy_count: 50
 agent_tenancy_prefix: "ws"
@@ -22,7 +22,11 @@ agent_tenancy_job_image: "{{ agent_api_image | default('docker.io/library/python
 # jwt users
 agent_tenancy_realm: "{{ keycloak_realm | default('inference') }}"
 agent_tenancy_group: "{{ agent_api_required_group | default('') or 'workshop' }}"
-# Public client users sign in with: device code (browser) and, for notebooks, password.
+# Each user gets one JWT from this public client (offline session, so the realm's 30-min SSO idle does not apply).
 agent_tenancy_client_id: "agent-workshop"
-agent_tenancy_client_password_grant: true
+agent_tenancy_token_lifespan: 86400       # seconds; set on this client only
+agent_tenancy_token_renew_before: 7200    # re-runs mint again when less than this is left
+agent_tenancy_keycloak_url: >-
+  {{ agent_api_keycloak_internal | default('http://keycloak-service.' ~ (keycloak_namespace | default('keycloak'))
+     ~ '.svc.cluster.local:8080') }}
 agent_tenancy_token_audience: "{{ agent_api_jwt_audience | default(keycloak_client_id | default('inference-client')) }}"

@@ -1,48 +1,50 @@
 # Copyright (C) 2026 Intel Corporation
 # SPDX-License-Identifier: Apache-2.0
 ---
-- name: "agent_tenancy | keycloak | Look up {{ _at_user.user }}"
+- name: "agent_tenancy | keycloak | Look up {{ _at_name }}"
   ansible.builtin.include_tasks: kcadm.yaml
   vars:
-    _kc_args: [get, users, -r, "{{ agent_tenancy_realm }}", -q, "username={{ _at_user.user }}", -q, exact=true, --fields, id]
+    _kc_args: [get, users, -r, "{{ agent_tenancy_realm }}", -q, "username={{ _at_name }}", -q, exact=true, --fields, id]
 
-- name: "agent_tenancy | keycloak | Is {{ _at_user.user }} new"
+- name: "agent_tenancy | keycloak | Is {{ _at_name }} new"
   ansible.builtin.set_fact:
     _at_new: "{{ _kc_kcadm.stdout | from_json | length == 0 }}"
 
-- name: "agent_tenancy | keycloak | Create {{ _at_user.user }}"
+- name: "agent_tenancy | keycloak | Create {{ _at_name }}"
   ansible.builtin.include_tasks: kcadm.yaml
   vars:
-    _kc_args: [create, users, -r, "{{ agent_tenancy_realm }}", -s, "username={{ _at_user.user }}", -s, enabled=true,
-               -s, "email={{ _at_user.user }}@workshop.invalid", -s, emailVerified=true,
-               -s, "firstName={{ _at_user.user }}", -s, lastName=workshop]
+    _kc_args: [create, users, -r, "{{ agent_tenancy_realm }}", -s, "username={{ _at_name }}", -s, enabled=true,
+               -s, "email={{ _at_name }}@workshop.invalid", -s, emailVerified=true,
+               -s, "firstName={{ _at_name }}", -s, lastName=workshop]
     _kc_write: true
   when: _at_new | bool
 
-- name: "agent_tenancy | keycloak | Id of {{ _at_user.user }}"
+- name: "agent_tenancy | keycloak | Id of {{ _at_name }}"
   ansible.builtin.include_tasks: kcadm.yaml
   vars:
-    _kc_args: [get, users, -r, "{{ agent_tenancy_realm }}", -q, "username={{ _at_user.user }}", -q, exact=true, --fields, id]
+    _kc_args: [get, users, -r, "{{ agent_tenancy_realm }}", -q, "username={{ _at_name }}", -q, exact=true, --fields, id]
   when: _at_new | bool
 
 - name: "agent_tenancy | keycloak | Remember the id"
   ansible.builtin.set_fact:
     _at_uid: "{{ (_kc_kcadm.stdout | from_json | first).id }}"
+    _at_uids: "{{ _at_uids | combine({_at_name: (_kc_kcadm.stdout | from_json | first).id}) }}"
 
-# Only new users get the stored password, so a re-run never resets anyone.
-- name: "agent_tenancy | keycloak | Password for {{ _at_user.user }}"
+# Only users about to get a token have a password, and only until the token is minted.
+- name: "agent_tenancy | keycloak | One-time password for {{ _at_name }}"
   ansible.builtin.include_tasks: kcadm.yaml
   vars:
-    _kc_args: [set-password, -r, "{{ agent_tenancy_realm }}", --userid, "{{ _at_uid }}", --new-password, "{{ _at_user.credential }}"]
+    _kc_args: [set-password, -r, "{{ agent_tenancy_realm }}", --userid, "{{ _at_uid }}", --new-password,
+               "{{ (_at_mint | selectattr('user', 'eq', _at_name) | first).password }}"]
     _kc_write: true
-  when: _at_new | bool
+  when: _at_name in (_at_mint | map(attribute='user') | list)
 
-- name: "agent_tenancy | keycloak | Groups of {{ _at_user.user }}"
+- name: "agent_tenancy | keycloak | Groups of {{ _at_name }}"
   ansible.builtin.include_tasks: kcadm.yaml
   vars:
     _kc_args: [get, "users/{{ _at_uid }}/groups", -r, "{{ agent_tenancy_realm }}", --fields, id]
 
-- name: "agent_tenancy | keycloak | Add {{ _at_user.user }} to {{ agent_tenancy_group }}"
+- name: "agent_tenancy | keycloak | Add {{ _at_name }} to {{ agent_tenancy_group }}"
   ansible.builtin.include_tasks: kcadm.yaml
   vars:
     _kc_args: [update, "users/{{ _at_uid }}/groups/{{ _at_group_id }}", -r, "{{ agent_tenancy_realm }}",

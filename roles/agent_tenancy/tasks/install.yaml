@@ -28,6 +28,8 @@
     _at_old: >-
       {{ (((_at_stored.resources | first | default({})).data | default({})).get('users.json', '') | b64decode or '[]') | from_json }}
     _at_users: []
+    _at_mint: []
+    _at_uids: {}
   no_log: true
 
 - name: "agent_tenancy | Existing credentials by user"
@@ -36,60 +38,85 @@
       {{ (_at_old if _at_old is sequence and _at_old is not string else [])
          | selectattr('mode', 'defined') | selectattr('mode', 'eq', agent_tenancy_auth_type)
          | items2dict(key_name='user', value_name='credential') }}
-  no_log: true
-
-# Re-runs keep every existing credential; only new users get a fresh one.
-- name: "agent_tenancy | Credentials"
-  ansible.builtin.set_fact:
-    _at_users: >-
-      {{ _at_users + [{'user': item, 'mode': agent_tenancy_auth_type,
-                       'credential': _at_by[item] if item in _at_by else
-                         (('sk-' if agent_tenancy_auth_type == 'litellm_vkey' else '')
-                          ~ lookup('ansible.builtin.password', '/dev/null', length=40, chars=['ascii_letters', 'digits']))}] }}
-  loop: "{{ _at_names }}"
-  no_log: true
-
-- name: "agent_tenancy | Store credentials (cluster)"
-  kubernetes.core.k8s:
-    state: present
-    definition:
-      apiVersion: v1
-      kind: Secret
-      type: Opaque
-      metadata:
-        name: agent-tenancy-credentials
-        namespace: "{{ agent_tenancy_namespace }}"
-        labels: {app.kubernetes.io/managed-by: agent-tenancy}
-      # Other-mode entries stay so a later teardown can still revoke them.
-      stringData:
-        users.json: >-
-          {{ (((_at_old if _at_old is sequence and _at_old is not string else [])
-               | rejectattr('mode', 'eq', agent_tenancy_auth_type) | list) + _at_users) | to_json }}
+    # Tokens close to expiry are minted again; the rest stay as handed out.
+    _at_fresh: >-
+      {{ (_at_old if _at_old is sequence and _at_old is not string else [])
+         | selectattr('mode', 'defined') | selectattr('mode', 'eq', 'jwt') | selectattr('expires', 'defined')
+         | selectattr('expires', 'gt', now(utc=true).timestamp() | int + agent_tenancy_token_renew_before | int)
+         | list }}
   no_log: true
 
 - name: "agent_tenancy | LiteLLM keys"
-  ansible.builtin.include_tasks: litellm_job.yaml
-  vars:
-    _at_action: register
   when: agent_tenancy_auth_type == 'litellm_vkey'
+  block:
+    # Re-runs keep every existing key; only new users get a fresh one.
+    - name: "agent_tenancy | Keys"
+      ansible.builtin.set_fact:
+        _at_users: >-
+          {{ _at_users + [{'user': item, 'mode': 'litellm_vkey',
+                           'credential': _at_by[item] if item in _at_by else
+                             'sk-' ~ lookup('ansible.builtin.password', '/dev/null', length=40, chars=['ascii_letters', 'digits'])}] }}
+      loop: "{{ _at_names }}"
+      no_log: true
 
-- name: "agent_tenancy | Keycloak users"
-  ansible.builtin.include_tasks: keycloak_users.yaml
+    # Stored before LiteLLM sees them, so a teardown can always revoke them.
+    - name: "agent_tenancy | Store keys"
+      ansible.builtin.include_tasks: store.yaml
+
+    - name: "agent_tenancy | Register keys"
+      ansible.builtin.include_tasks: litellm_job.yaml
+      vars:
+        _at_action: register
+
+- name: "agent_tenancy | Keycloak users and tokens"
   when: agent_tenancy_auth_type == 'jwt'
+  block:
+    - name: "agent_tenancy | Valid tokens"
+      ansible.builtin.set_fact:
+        _at_users: "{{ _at_fresh | selectattr('user', 'in', _at_names) | list }}"
+      no_log: true
 
-- name: "agent_tenancy | Credentials file for the instructor"
-  ansible.builtin.copy:
-    dest: "{{ agent_tenancy_credentials_file }}"
-    mode: "0600"
-    content: |
-      user,{{ 'api_key' if agent_tenancy_auth_type == 'litellm_vkey' else 'password' }}
-      {% for u in _at_users %}
-      {{ u.user }},{{ u.credential }}
-      {% endfor %}
-  no_log: true
+    # Each sign-in uses a one-time password that is replaced right after.
+    - name: "agent_tenancy | Users that need a token"
+      ansible.builtin.set_fact:
+        _at_mint: >-
+          {{ _at_mint + [{'user': item, 'password':
+               lookup('ansible.builtin.password', '/dev/null', length=40, chars=['ascii_letters', 'digits'])}] }}
+      loop: "{{ _at_names | difference(_at_users | map(attribute='user')) }}"
+      no_log: true
+
+    - name: "agent_tenancy | Keycloak users"
+      ansible.builtin.include_tasks: keycloak_users.yaml
+
+    - name: "agent_tenancy | Mint tokens"
+      ansible.builtin.include_tasks: token_job.yaml
+      when: _at_mint | length > 0
+
+    - name: "agent_tenancy | Store tokens"
+      ansible.builtin.include_tasks: store.yaml
+
+    - name: "agent_tenancy | Token result"
+      ansible.builtin.assert:
+        that: _at_mint | length == 0 or _at_mint_ok | default(false) | bool
+        fail_msg: >-
+          Token minting failed; see the logs of Job {{ agent_tenancy_namespace }}/agent-tenancy-tokens
+          (user names only). Tokens that were minted are stored; re-run to mint the rest.
+        quiet: true
+
+    - name: "agent_tenancy | Retire the one-time passwords"
+      ansible.builtin.include_tasks: kcadm.yaml
+      vars:
+        _kc_args: [set-password, -r, "{{ agent_tenancy_realm }}", --userid, "{{ _at_uids[item.user] }}", --new-password,
+                   "{{ lookup('ansible.builtin.password', '/dev/null', length=40, chars=['ascii_letters', 'digits']) }}"]
+        _kc_write: true
+      loop: "{{ _at_mint }}"
+      loop_control:
+        label: "{{ item.user }}"
 
 - name: "agent_tenancy | Done"
   ansible.builtin.debug:
     msg:
       - "{{ _at_users | length }} users ({{ agent_tenancy_auth_type }}); credentials in {{ agent_tenancy_credentials_file }} (mode 0600)."
-      - "{{ 'Keys expire after ' ~ agent_tenancy_key_duration ~ '.' if agent_tenancy_auth_type == 'litellm_vkey' else 'Users are in group ' ~ agent_tenancy_group ~ ' of realm ' ~ agent_tenancy_realm ~ '.' }}"
+      - "{{ 'Keys expire after ' ~ agent_tenancy_key_duration ~ '.' if agent_tenancy_auth_type == 'litellm_vkey'
+            else 'First token expires ' ~ ('%Y-%m-%d %H:%M UTC' | strftime(_at_users | map(attribute='expires') | min | default(0), utc=true))
+                 ~ '; users are in group ' ~ agent_tenancy_group ~ ' of realm ' ~ agent_tenancy_realm ~ '.' }}"

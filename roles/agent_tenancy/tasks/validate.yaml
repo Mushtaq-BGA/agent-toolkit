@@ -14,3 +14,15 @@
 - name: "agent_tenancy | validate | Summary"
   ansible.builtin.debug:
     msg: "agent_tenancy: credentials for {{ ((_at_val.resources[0].data['users.json'] | b64decode) | from_json) | length }} users stored."
+
+- name: "agent_tenancy | validate | Token expiry"
+  vars:
+    _left: >-
+      {{ (((_at_val.resources[0].data['users.json'] | b64decode) | from_json) | selectattr('mode', 'eq', 'jwt')
+          | map(attribute='expires') | min | default(0)) - now(utc=true).timestamp() | int }}
+  ansible.builtin.debug:
+    msg: >-
+      {{ 'WARNING: a workshop token expires in ' ~ (_left | int // 60) ~ ' min; re-run install to mint new ones.'
+         if _left | int < agent_tenancy_token_renew_before | int
+         else 'agent_tenancy: tokens valid for at least ' ~ (_left | int // 3600) ~ ' h.' }}
+  when: (agent_tenancy_auth_type == 'jwt')

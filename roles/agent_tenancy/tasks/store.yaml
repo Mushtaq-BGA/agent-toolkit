@@ -1,0 +1,38 @@
+# Copyright (C) 2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+---
+- name: "agent_tenancy | Store credentials (cluster)"
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      type: Opaque
+      metadata:
+        name: agent-tenancy-credentials
+        namespace: "{{ agent_tenancy_namespace }}"
+        labels: {app.kubernetes.io/managed-by: agent-tenancy}
+      # Other-mode entries stay so a later teardown can still revoke them.
+      stringData:
+        users.json: >-
+          {{ (((_at_old if _at_old is sequence and _at_old is not string else [])
+               | rejectattr('mode', 'eq', agent_tenancy_auth_type) | list) + _at_users) | to_json }}
+  no_log: true
+
+- name: "agent_tenancy | Credentials file for the instructor"
+  ansible.builtin.copy:
+    dest: "{{ agent_tenancy_credentials_file }}"
+    mode: "0600"
+    content: |
+      {% if agent_tenancy_auth_type == 'litellm_vkey' %}
+      user,api_key
+      {% for u in _at_users %}
+      {{ u.user }},{{ u.credential }}
+      {% endfor %}
+      {% else %}
+      user,token,expires_utc
+      {% for u in _at_users | sort(attribute='user') %}
+      {{ u.user }},{{ u.credential }},{{ '%Y-%m-%dT%H:%M:%SZ' | strftime(u.expires, utc=true) }}
+      {% endfor %}
+      {% endif %}
+  no_log: true

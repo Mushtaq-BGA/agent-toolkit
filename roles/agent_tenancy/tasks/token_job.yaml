@@ -1,0 +1,144 @@
+# Copyright (C) 2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+---
+# One-off Job beside agent-api: reaches Keycloak in-cluster, so no DNS or gateway is needed here.
+# Passwords arrive in a short-lived Secret; tokens come back in one the Job alone may patch.
+- name: "agent_tenancy | tokens | Previous Job"
+  kubernetes.core.k8s:
+    state: absent
+    api_version: batch/v1
+    kind: Job
+    namespace: "{{ agent_tenancy_namespace }}"
+    name: agent-tenancy-tokens
+    delete_options: {propagationPolicy: Foreground}
+    wait: true
+
+- name: "agent_tenancy | tokens | Run the Job"
+  block:
+    - name: "agent_tenancy | tokens | Job inputs and access"
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          - apiVersion: v1
+            kind: ConfigMap
+            metadata: {name: agent-tenancy-tokens, namespace: "{{ agent_tenancy_namespace }}"}
+            data:
+              keycloak_tokens.py: "{{ lookup('ansible.builtin.file', 'keycloak_tokens.py') }}"
+              settings.json: >-
+                {{ {'token_url': agent_tenancy_keycloak_url ~ '/realms/' ~ agent_tenancy_realm ~ '/protocol/openid-connect/token',
+                    'client_id': agent_tenancy_client_id, 'namespace': agent_tenancy_namespace,
+                    'secret': 'agent-tenancy-minted'} | to_json }}
+          - apiVersion: v1
+            kind: Secret
+            type: Opaque
+            metadata: {name: agent-tenancy-job, namespace: "{{ agent_tenancy_namespace }}"}
+            stringData:
+              users.json: "{{ _at_mint | to_json }}"
+          - apiVersion: v1
+            kind: Secret
+            type: Opaque
+            metadata: {name: agent-tenancy-minted, namespace: "{{ agent_tenancy_namespace }}"}
+            data: {}
+          - apiVersion: v1
+            kind: ServiceAccount
+            metadata: {name: agent-tenancy-tokens, namespace: "{{ agent_tenancy_namespace }}"}
+          - apiVersion: rbac.authorization.k8s.io/v1
+            kind: Role
+            metadata: {name: agent-tenancy-tokens, namespace: "{{ agent_tenancy_namespace }}"}
+            rules:
+              - apiGroups: [""]
+                resources: [secrets]
+                resourceNames: [agent-tenancy-minted]
+                verbs: [patch]
+          - apiVersion: rbac.authorization.k8s.io/v1
+            kind: RoleBinding
+            metadata: {name: agent-tenancy-tokens, namespace: "{{ agent_tenancy_namespace }}"}
+            roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: agent-tenancy-tokens}
+            subjects:
+              - {kind: ServiceAccount, name: agent-tenancy-tokens, namespace: "{{ agent_tenancy_namespace }}"}
+      no_log: true
+
+    - name: "agent_tenancy | tokens | Job"
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: batch/v1
+          kind: Job
+          metadata: {name: agent-tenancy-tokens, namespace: "{{ agent_tenancy_namespace }}"}
+          spec:
+            backoffLimit: 0
+            activeDeadlineSeconds: 600
+            ttlSecondsAfterFinished: 3600
+            template:
+              spec:
+                restartPolicy: Never
+                serviceAccountName: agent-tenancy-tokens
+                securityContext:
+                  runAsNonRoot: true
+                  runAsUser: 65532
+                  seccompProfile: {type: RuntimeDefault}
+                containers:
+                  - name: tokens
+                    image: "{{ agent_tenancy_job_image }}"
+                    command: ["python3", "-I", "-u", "/app/keycloak_tokens.py"]
+                    resources:
+                      requests: {cpu: 50m, memory: 64Mi}
+                      limits: {cpu: 500m, memory: 128Mi}
+                    securityContext:
+                      allowPrivilegeEscalation: false
+                      readOnlyRootFilesystem: true
+                      capabilities: {drop: [ALL]}
+                    volumeMounts:
+                      - {name: code, mountPath: /app, readOnly: true}
+                      - {name: creds, mountPath: /creds, readOnly: true}
+                volumes:
+                  - name: code
+                    configMap: {name: agent-tenancy-tokens}
+                  - name: creds
+                    secret: {secretName: agent-tenancy-job}
+
+    - name: "agent_tenancy | tokens | Wait for the Job"
+      kubernetes.core.k8s_info:
+        api_version: batch/v1
+        kind: Job
+        namespace: "{{ agent_tenancy_namespace }}"
+        name: agent-tenancy-tokens
+      register: _at_job
+      until: >-
+        (_at_job.resources[0].status.succeeded | default(0)) > 0 or
+        (_at_job.resources[0].status.failed | default(0)) > 0
+      retries: 120
+      delay: 5
+
+    - name: "agent_tenancy | tokens | Read the tokens"
+      kubernetes.core.k8s_info:
+        api_version: v1
+        kind: Secret
+        namespace: "{{ agent_tenancy_namespace }}"
+        name: agent-tenancy-minted
+      register: _at_minted
+      no_log: true
+
+    # Partial results are kept, so a re-run only mints the users that failed.
+    - name: "agent_tenancy | tokens | Add them to the credentials"
+      ansible.builtin.set_fact:
+        _at_users: >-
+          {{ _at_users + ((((_at_minted.resources | first).data | default({})).get('tokens.json', '') | b64decode or '[]') | from_json) }}
+      no_log: true
+
+    - name: "agent_tenancy | tokens | Job result"
+      ansible.builtin.set_fact:
+        _at_mint_ok: "{{ (_at_job.resources[0].status.succeeded | default(0)) > 0 }}"
+  always:
+    - name: "agent_tenancy | tokens | Remove the passwords, tokens and access"
+      kubernetes.core.k8s:
+        state: absent
+        api_version: "{{ item.api }}"
+        kind: "{{ item.kind }}"
+        namespace: "{{ agent_tenancy_namespace }}"
+        name: "{{ item.name }}"
+      loop:
+        - {api: v1, kind: Secret, name: agent-tenancy-job}
+        - {api: v1, kind: Secret, name: agent-tenancy-minted}
+        - {api: rbac.authorization.k8s.io/v1, kind: RoleBinding, name: agent-tenancy-tokens}
+        - {api: rbac.authorization.k8s.io/v1, kind: Role, name: agent-tenancy-tokens}

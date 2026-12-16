@@ -58,6 +58,21 @@
     _kc_write: true
   when: _at_users | selectattr('mode', 'eq', 'jwt') | list | length > 0 and _kc_kcadm.stdout | from_json | length > 0
 
+- name: "agent_tenancy | teardown | Token Job leftovers"
+  kubernetes.core.k8s:
+    state: absent
+    api_version: "{{ item.api }}"
+    kind: "{{ item.kind }}"
+    namespace: "{{ agent_tenancy_namespace }}"
+    name: "{{ item.name }}"
+    delete_options: {propagationPolicy: Foreground}
+  loop:
+    - {api: batch/v1, kind: Job, name: agent-tenancy-tokens}
+    - {api: v1, kind: ConfigMap, name: agent-tenancy-tokens}
+    - {api: v1, kind: ServiceAccount, name: agent-tenancy-tokens}
+    - {api: v1, kind: Secret, name: agent-tenancy-job}
+    - {api: v1, kind: Secret, name: agent-tenancy-minted}
+
 - name: "agent_tenancy | teardown | Credentials"
   kubernetes.core.k8s:
     state: absent

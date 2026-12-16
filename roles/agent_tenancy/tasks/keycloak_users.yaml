@@ -25,7 +25,12 @@
 - name: "agent_tenancy | keycloak | Read the workshop client"
   ansible.builtin.include_tasks: kcadm.yaml
   vars:
-    _kc_args: [get, clients, -r, "{{ agent_tenancy_realm }}", -q, "clientId={{ agent_tenancy_client_id }}", --fields, "id,clientId"]
+    _kc_args: [get, clients, -r, "{{ agent_tenancy_realm }}", -q, "clientId={{ agent_tenancy_client_id }}",
+               --fields, "id,clientId,directAccessGrantsEnabled,attributes"]
+
+- name: "agent_tenancy | keycloak | Remember the client"
+  ansible.builtin.set_fact:
+    _at_client: "{{ _kc_kcadm.stdout | from_json | first | default({}) }}"
 
 # Created once; the audience mapper lets the token pass the gateway JWT check.
 - name: "agent_tenancy | keycloak | Create the workshop client"
@@ -43,9 +48,9 @@
       - -s
       - standardFlowEnabled=false
       - -s
-      - "directAccessGrantsEnabled={{ agent_tenancy_client_password_grant | bool | lower }}"
+      - directAccessGrantsEnabled=true
       - -s
-      - 'attributes."oauth2.device.authorization.grant.enabled"=true'
+      - "attributes.\"access.token.lifespan\"={{ agent_tenancy_token_lifespan | int }}"
       - -s
       - >-
         protocolMappers={{ [
@@ -56,11 +61,25 @@
            'config': {'claim.name': 'groups', 'full.path': 'false', 'access.token.claim': 'true',
                       'userinfo.token.claim': 'true', 'id.token.claim': 'false'}}] | to_json }}
     _kc_write: true
-  when: _kc_kcadm.stdout | from_json | length == 0
+  when: _at_client | length == 0
+
+# Tokens live as long as the workshop; only this client is affected, not the realm.
+- name: "agent_tenancy | keycloak | Workshop client settings"
+  ansible.builtin.include_tasks: kcadm.yaml
+  vars:
+    _c: "{{ _at_client }}"
+    _kc_args: [update, "clients/{{ _c.id }}", -r, "{{ agent_tenancy_realm }}", -s, directAccessGrantsEnabled=true,
+               -s, "attributes.\"access.token.lifespan\"={{ agent_tenancy_token_lifespan | int }}",
+               -s, 'attributes."oauth2.device.authorization.grant.enabled"=false']
+    _kc_write: true
+  when: >-
+    _at_client | length > 0 and
+    (not _at_client.directAccessGrantsEnabled | default(false)
+     or (_at_client.attributes | default({})).get('access.token.lifespan', '') != (agent_tenancy_token_lifespan | int | string)
+     or (_at_client.attributes | default({})).get('oauth2.device.authorization.grant.enabled', 'false') != 'false')
 
 - name: "agent_tenancy | keycloak | Users"
   ansible.builtin.include_tasks: keycloak_user.yaml
-  loop: "{{ _at_users }}"
+  loop: "{{ _at_names }}"
   loop_control:
-    loop_var: _at_user
-    label: "{{ _at_user.user }}"
+    loop_var: _at_name
