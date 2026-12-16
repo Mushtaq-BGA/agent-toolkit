@@ -1,0 +1,47 @@
+# Copyright (C) 2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+---
+- name: "agent_api | teardown | Unpublish the agents host"
+  ansible.builtin.include_role:
+    name: gateway
+    tasks_from: unpublish.yaml
+  vars:
+    gateway_publish_name: agent-api
+    gateway_publish_namespace: "{{ agent_api_namespace }}"
+    gateway_publish_host: "{{ agent_api_hostname }}"
+    gateway_publish_mode: subdomain
+
+- name: "agent_api | teardown | Users' sandboxes"
+  kubernetes.core.k8s:
+    state: absent
+    api_version: extensions.agents.x-k8s.io/v1beta1
+    kind: SandboxClaim
+    namespace: "{{ agent_api_sandbox_namespace }}"
+    label_selectors: [app.kubernetes.io/managed-by=agent-api]
+    wait: true
+  failed_when: false   # CRDs may already be gone
+
+- name: "agent_api | teardown | Backend lockdown and RBAC"
+  kubernetes.core.k8s:
+    state: absent
+    api_version: "{{ item.api }}"
+    kind: "{{ item.kind }}"
+    namespace: "{{ item.ns }}"
+    name: "{{ item.name }}"
+  loop:
+    - {api: security.istio.io/v1, kind: AuthorizationPolicy, ns: "{{ agent_api_sandbox_namespace }}", name: sandbox-router-callers}
+    - {api: security.istio.io/v1, kind: AuthorizationPolicy, ns: "{{ agent_api_redis_namespace }}", name: redis-stack-callers}
+    - {api: security.istio.io/v1, kind: AuthorizationPolicy, ns: "{{ agent_api_pgvector_namespace }}", name: pgvector-callers}
+    - {api: rbac.authorization.k8s.io/v1, kind: RoleBinding, ns: "{{ agent_api_sandbox_namespace }}", name: agent-api-claims}
+    - {api: rbac.authorization.k8s.io/v1, kind: Role, ns: "{{ agent_api_sandbox_namespace }}", name: agent-api-claims}
+  loop_control:
+    label: "{{ item.ns }}/{{ item.name }}"
+  failed_when: false   # the CRD or namespace may already be gone
+
+- name: "agent_api | teardown | Namespace"
+  kubernetes.core.k8s:
+    state: absent
+    kind: Namespace
+    name: "{{ agent_api_namespace }}"
+    wait: true
+    wait_timeout: 180

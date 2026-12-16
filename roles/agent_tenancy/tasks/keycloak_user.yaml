@@ -1,0 +1,35 @@
+# Copyright (C) 2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+---
+- name: "agent_tenancy | keycloak | Look up {{ _at_user.user }}"
+  ansible.builtin.include_tasks: kcadm.yaml
+  vars:
+    _kc_args: [get, users, -r, "{{ agent_tenancy_realm }}", -q, "username={{ _at_user.user }}", -q, exact=true, --fields, id]
+
+- name: "agent_tenancy | keycloak | Create {{ _at_user.user }}"
+  ansible.builtin.include_tasks: kcadm.yaml
+  vars:
+    _kc_args: [create, users, -r, "{{ agent_tenancy_realm }}", -s, "username={{ _at_user.user }}", -s, enabled=true,
+               -s, "email={{ _at_user.user }}@workshop.invalid", -s, emailVerified=true,
+               -s, "firstName={{ _at_user.user }}", -s, lastName=workshop]
+    _kc_write: true
+  when: _kc_kcadm.stdout | from_json | length == 0
+
+- name: "agent_tenancy | keycloak | Id of {{ _at_user.user }}"
+  ansible.builtin.include_tasks: kcadm.yaml
+  vars:
+    _kc_args: [get, users, -r, "{{ agent_tenancy_realm }}", -q, "username={{ _at_user.user }}", -q, exact=true, --fields, id]
+
+- name: "agent_tenancy | keycloak | Password and group for {{ _at_user.user }}"
+  ansible.builtin.include_tasks: kcadm.yaml
+  vars:
+    _kc_write: true
+  loop:
+    - [set-password, -r, "{{ agent_tenancy_realm }}", --userid, "{{ (_kc_kcadm.stdout | from_json | first).id }}",
+       --new-password, "{{ _at_user.credential }}"]
+    - [update, "users/{{ (_kc_kcadm.stdout | from_json | first).id }}/groups/{{ _at_group_id }}", -r, "{{ agent_tenancy_realm }}",
+       -s, "realm={{ agent_tenancy_realm }}", -s, "userId={{ (_kc_kcadm.stdout | from_json | first).id }}",
+       -s, "groupId={{ _at_group_id }}", -n]
+  loop_control:
+    loop_var: _kc_args
+    label: "{{ _kc_args[0] }}"

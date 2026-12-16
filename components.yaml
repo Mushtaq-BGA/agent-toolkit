@@ -48,3 +48,13 @@ components:
     layer: agent-toolkit
     enabled: "{{ kuberay_enabled | default(false) | bool }}"
     depends_on: []
+
+  - name: agent_api
+    layer: agent-toolkit
+    enabled: "{{ agent_api_enabled | default(true) | bool }}"
+    depends_on: [agent_sandbox, redis_stack]
+
+  - name: agent_tenancy
+    layer: agent-toolkit
+    enabled: "{{ agent_tenancy_enabled | default(false) | bool }}"
+    depends_on: [agent_api]

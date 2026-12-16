@@ -1,0 +1,14 @@
+# Copyright (C) 2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+---
+- name: "agent_tenancy | keycloak | Look up {{ _at_user.user }}"
+  ansible.builtin.include_tasks: kcadm.yaml
+  vars:
+    _kc_args: [get, users, -r, "{{ agent_tenancy_realm }}", -q, "username={{ _at_user.user }}", -q, exact=true, --fields, id]
+
+- name: "agent_tenancy | keycloak | Delete {{ _at_user.user }}"
+  ansible.builtin.include_tasks: kcadm.yaml
+  vars:
+    _kc_args: [delete, "users/{{ (_kc_kcadm.stdout | from_json | first).id }}", -r, "{{ agent_tenancy_realm }}"]
+    _kc_write: true
+  when: _kc_kcadm.stdout | from_json | length > 0

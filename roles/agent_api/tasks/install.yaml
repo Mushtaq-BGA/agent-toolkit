@@ -1,0 +1,179 @@
+# Copyright (C) 2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+---
+- name: "agent_api | Check the auth type"
+  ansible.builtin.assert:
+    that: agent_api_auth_type in ['jwt', 'litellm_vkey']
+    fail_msg: "agent_api supports auth_type jwt or litellm_vkey, not {{ agent_api_auth_type }}."
+    quiet: true
+
+- name: "agent_api | Namespace"
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: "{{ agent_api_namespace }}"
+        labels: "{{ {'istio.io/dataplane-mode': 'ambient'} if istio_enabled | default(false) | bool else {} }}"
+
+- name: "agent_api | ServiceAccount"
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: agent-api
+        namespace: "{{ agent_api_namespace }}"
+
+# Only SandboxClaims, only in the sandbox namespace: users never get Kubernetes access.
+- name: "agent_api | RBAC on SandboxClaims"
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      - apiVersion: rbac.authorization.k8s.io/v1
+        kind: Role
+        metadata:
+          name: agent-api-claims
+          namespace: "{{ agent_api_sandbox_namespace }}"
+        rules:
+          - apiGroups: [extensions.agents.x-k8s.io]
+            resources: [sandboxclaims]
+            verbs: [get, list, create, delete]
+      - apiVersion: rbac.authorization.k8s.io/v1
+        kind: RoleBinding
+        metadata:
+          name: agent-api-claims
+          namespace: "{{ agent_api_sandbox_namespace }}"
+        roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: agent-api-claims}
+        subjects:
+          - {kind: ServiceAccount, name: agent-api, namespace: "{{ agent_api_namespace }}"}
+
+- name: "agent_api | Read the Redis credentials"
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Secret
+    namespace: "{{ agent_api_redis_namespace }}"
+    name: "{{ agent_api_redis_secret }}"
+  register: _aa_redis
+  no_log: true
+
+- name: "agent_api | Redis credentials present"
+  ansible.builtin.assert:
+    that: _aa_redis.resources | length > 0
+    fail_msg: "Secret {{ agent_api_redis_namespace }}/{{ agent_api_redis_secret }} not found; install redis_stack first."
+    quiet: true
+
+- name: "agent_api | Redis credentials for agent-api"
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      type: Opaque
+      metadata:
+        name: agent-api-redis
+        namespace: "{{ agent_api_namespace }}"
+      data:
+        REDIS_PASSWORD: "{{ _aa_redis.resources[0].data.REDIS_PASSWORD }}"
+  no_log: true
+
+- name: "agent_api | Code"
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: agent-api-code
+        namespace: "{{ agent_api_namespace }}"
+      data:
+        agent_api.py: "{{ lookup('ansible.builtin.file', 'agent_api.py') }}"
+
+- name: "agent_api | Deployment and Service"
+  kubernetes.core.k8s:
+    state: present
+    apply: true
+    definition: "{{ lookup('ansible.builtin.template', 'agent-api.yaml.j2') | from_yaml_all | list }}"
+
+- name: "agent_api | Wait for agent-api"
+  kubernetes.core.k8s_info:
+    kind: Deployment
+    namespace: "{{ agent_api_namespace }}"
+    name: agent-api
+  register: _aa_deploy
+  until: >-
+    _aa_deploy.resources | length > 0 and
+    (_aa_deploy.resources[0].status.updatedReplicas | default(0)) == agent_api_replicas and
+    (_aa_deploy.resources[0].status.readyReplicas | default(0)) == agent_api_replicas
+  retries: 60
+  delay: 5
+
+# ── Mesh: who may call agent-api and its backends ─────────────────────────────
+
+- name: "agent_api | Ingress policies"
+  kubernetes.core.k8s:
+    state: present
+    definition: "{{ lookup('ansible.builtin.template', 'policies.yaml.j2') | from_yaml_all | list }}"
+
+- name: "agent_api | Backend lockdown"
+  kubernetes.core.k8s:
+    state: "{{ 'present' if agent_api_lockdown | bool and istio_enabled | default(false) | bool else 'absent' }}"
+    definition: "{{ lookup('ansible.builtin.template', 'lockdown.yaml.j2') | from_yaml_all | list }}"
+
+# ── Gateway ────────────────────────────────────────────────────────────────────
+
+- name: "agent_api | Publish the agents host"
+  ansible.builtin.include_role:
+    name: gateway
+    tasks_from: publish.yaml
+  vars:
+    gateway_publish_name: agent-api
+    gateway_publish_namespace: "{{ agent_api_namespace }}"
+    gateway_publish_host: "{{ agent_api_hostname }}"
+    gateway_publish_mode: subdomain
+  when: agent_api_gateway_publish | bool
+
+- name: "agent_api | HTTPRoute"
+  when: agent_api_gateway_publish | bool
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: gateway.networking.k8s.io/v1
+      kind: HTTPRoute
+      metadata:
+        name: agent-api
+        namespace: "{{ agent_api_namespace }}"
+      spec:
+        parentRefs:
+          - "{{ gateway_publish.parent_ref }}"
+        hostnames:
+          - "{{ agent_api_hostname }}"
+        rules:
+          - matches:
+              - path: {type: PathPrefix, value: /v1/}
+              - path: {type: Exact, value: /mcp}
+            backendRefs:
+              - {name: agent-api, port: 8080}
+            timeouts:
+              request: "{{ agent_api_route_timeout }}"
+
+# jwt: the gateway checks the Keycloak JWT (gateway-auth) and agent-api checks it again.
+# litellm_vkey: agent-api is the auth boundary, like LiteLLM.
+- name: "agent_api | Gateway auth for the route"
+  when: agent_api_gateway_publish | bool
+  ansible.builtin.include_role:
+    name: gateway
+    tasks_from: route_auth_exempt.yaml
+  vars:
+    gateway_route_name: agent-api
+    gateway_route_namespace: "{{ agent_api_namespace }}"
+    gateway_route_policy_name: agent-api-no-auth
+    gateway_route_state: "{{ 'present' if agent_api_auth_type == 'litellm_vkey' else 'absent' }}"
+
+- name: "agent_api | Install complete"
+  ansible.builtin.debug:
+    msg:
+      - "Agent API: https://{{ agent_api_hostname }}  (auth: {{ agent_api_auth_type }})"
+      - "REST: /v1/sandboxes, /v1/memory/kv, /v1/memory/collections   MCP: /mcp"

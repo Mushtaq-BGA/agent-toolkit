@@ -1,0 +1,83 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-api
+  namespace: {{ agent_api_namespace }}
+  labels:
+    app.kubernetes.io/name: agent-api
+spec:
+  replicas: {{ agent_api_replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: agent-api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: agent-api
+      annotations:
+        # Roll the pods when the code or settings change.
+        checksum/code: "{{ lookup('ansible.builtin.file', 'agent_api.py') | hash('sha256') }}"
+        checksum/config: "{{ (agent_api_auth_type ~ agent_api_limits | to_json ~ agent_api_jwt_issuer ~ agent_api_required_group) | hash('sha256') }}"
+    spec:
+      serviceAccountName: agent-api
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: agent-api
+          image: {{ agent_api_image }}
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "-I", "-u", "/app/agent_api.py"]
+          ports:
+            - {name: http, containerPort: 8080}
+          env:
+            - {name: AUTH_MODE, value: "{{ agent_api_auth_type }}"}
+            - {name: LITELLM_URL, value: "{{ agent_api_litellm_url }}"}
+            - {name: KEY_METADATA_FLAG, value: "{{ agent_api_key_metadata_flag }}"}
+            - {name: JWT_ISSUER, value: "{{ agent_api_jwt_issuer }}"}
+            - {name: JWT_AUDIENCE, value: "{{ agent_api_jwt_audience }}"}
+            - name: USERINFO_URL
+              value: "{{ agent_api_keycloak_internal }}/realms/{{ keycloak_realm | default('inference') }}/protocol/openid-connect/userinfo"
+            - {name: REQUIRED_GROUP, value: "{{ agent_api_required_group }}"}
+            - {name: SANDBOX_NAMESPACE, value: "{{ agent_api_sandbox_namespace }}"}
+            - {name: SANDBOX_WARMPOOL, value: "{{ agent_api_warmpool }}"}
+            - {name: ROUTER_URL, value: "http://sandbox-router-svc.{{ agent_api_sandbox_namespace }}.svc.cluster.local:8080"}
+            - {name: REDIS_HOST, value: "redis-stack-server.{{ agent_api_redis_namespace }}.svc.cluster.local"}
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: agent-api-redis, key: REDIS_PASSWORD}
+{% for k, v in agent_api_limits.items() %}
+            - {name: {{ k }}, value: "{{ v }}"}
+{% endfor %}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 20
+          resources: {{ agent_api_resources | to_json }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: code, mountPath: /app, readOnly: true}
+      volumes:
+        - name: code
+          configMap: {name: agent-api-code}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agent-api
+  namespace: {{ agent_api_namespace }}
+  labels:
+    app.kubernetes.io/name: agent-api
+spec:
+  selector:
+    app.kubernetes.io/name: agent-api
+  ports:
+    - {name: http, port: 8080, targetPort: http}

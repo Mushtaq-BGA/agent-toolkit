@@ -1,0 +1,24 @@
+# Copyright (C) 2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+---
+# Workshop tenants: one credential per user that works for models and agent services.
+# litellm_vkey: a LiteLLM virtual key per user. jwt: a Keycloak user per user.
+agent_tenancy_auth_type: "{{ agent_api_auth_type | default(auth_type | default('jwt')) }}"
+agent_tenancy_count: 50
+agent_tenancy_prefix: "ws"
+agent_tenancy_namespace: "{{ agent_api_namespace | default('agent-api') }}"
+agent_tenancy_credentials_file: "{{ env_dir }}/agent-tenancy-credentials.csv"
+
+# litellm_vkey keys
+agent_tenancy_key_duration: "24h"     # keys stop working after this
+agent_tenancy_key_max_budget: 5.0     # USD, per key
+agent_tenancy_key_rpm_limit: 60
+agent_tenancy_key_models: []          # empty = every model the gateway serves
+agent_tenancy_key_metadata_flag: "{{ agent_api_key_metadata_flag | default('agent_api') }}"
+agent_tenancy_litellm_namespace: "{{ litellm_namespace | default('litellm') }}"
+agent_tenancy_litellm_secret: "litellm-master-key"
+agent_tenancy_job_image: "{{ agent_api_image | default('docker.io/library/python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016') }}"
+
+# jwt users
+agent_tenancy_realm: "{{ keycloak_realm | default('inference') }}"
+agent_tenancy_group: "{{ agent_api_required_group | default('') or 'workshop' }}"

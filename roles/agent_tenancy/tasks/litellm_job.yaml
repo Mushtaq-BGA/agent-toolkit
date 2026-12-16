@@ -1,0 +1,118 @@
+# Copyright (C) 2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+---
+# One-off Job beside LiteLLM: the master key never leaves its namespace and the
+# keys come from a short-lived Secret, so neither appears in logs or task args.
+- name: "agent_tenancy | litellm | Previous Job"
+  kubernetes.core.k8s:
+    state: absent
+    api_version: batch/v1
+    kind: Job
+    namespace: "{{ agent_tenancy_litellm_namespace }}"
+    name: "agent-tenancy-{{ _at_action }}"
+    delete_options: {propagationPolicy: Foreground}
+    wait: true
+
+- name: "agent_tenancy | litellm | Run the {{ _at_action }} Job"
+  block:
+    - name: "agent_tenancy | litellm | Job inputs"
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          - apiVersion: v1
+            kind: ConfigMap
+            metadata:
+              name: agent-tenancy-litellm-keys
+              namespace: "{{ agent_tenancy_litellm_namespace }}"
+            data:
+              litellm_keys.py: "{{ lookup('ansible.builtin.file', 'litellm_keys.py') }}"
+              # JSON keeps numbers out of env values, which must be strings.
+              settings.json: >-
+                {{ {'duration': agent_tenancy_key_duration, 'max_budget': agent_tenancy_key_max_budget | float,
+                    'rpm_limit': agent_tenancy_key_rpm_limit | int, 'models': agent_tenancy_key_models,
+                    'metadata_flag': agent_tenancy_key_metadata_flag} | to_json }}
+          - apiVersion: v1
+            kind: Secret
+            type: Opaque
+            metadata:
+              name: agent-tenancy-job
+              namespace: "{{ agent_tenancy_litellm_namespace }}"
+            stringData:
+              users.json: "{{ _at_users | to_json }}"
+      no_log: true
+
+    - name: "agent_tenancy | litellm | Job"
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: "agent-tenancy-{{ _at_action }}"
+            namespace: "{{ agent_tenancy_litellm_namespace }}"
+          spec:
+            backoffLimit: 0
+            activeDeadlineSeconds: 600
+            ttlSecondsAfterFinished: 3600
+            template:
+              spec:
+                restartPolicy: Never
+                automountServiceAccountToken: false
+                securityContext:
+                  runAsNonRoot: true
+                  runAsUser: 65532
+                  seccompProfile: {type: RuntimeDefault}
+                containers:
+                  - name: keys
+                    image: "{{ agent_tenancy_job_image }}"
+                    command: ["python3", "-I", "-u", "/app/litellm_keys.py"]
+                    env:
+                      - {name: ACTION, value: "{{ _at_action }}"}
+                      - {name: LITELLM_URL, value: "http://litellm.{{ agent_tenancy_litellm_namespace }}.svc.cluster.local:4000"}
+                      - name: LITELLM_MASTER_KEY
+                        valueFrom:
+                          secretKeyRef: {name: "{{ agent_tenancy_litellm_secret }}", key: master_key}
+                    resources:
+                      requests: {cpu: 50m, memory: 64Mi}
+                      limits: {cpu: 500m, memory: 128Mi}
+                    securityContext:
+                      allowPrivilegeEscalation: false
+                      readOnlyRootFilesystem: true
+                      capabilities: {drop: [ALL]}
+                    volumeMounts:
+                      - {name: code, mountPath: /app, readOnly: true}
+                      - {name: creds, mountPath: /creds, readOnly: true}
+                volumes:
+                  - name: code
+                    configMap: {name: agent-tenancy-litellm-keys}
+                  - name: creds
+                    secret: {secretName: agent-tenancy-job}
+
+    - name: "agent_tenancy | litellm | Wait for the Job"
+      kubernetes.core.k8s_info:
+        api_version: batch/v1
+        kind: Job
+        namespace: "{{ agent_tenancy_litellm_namespace }}"
+        name: "agent-tenancy-{{ _at_action }}"
+      register: _at_job
+      until: >-
+        (_at_job.resources[0].status.succeeded | default(0)) > 0 or
+        (_at_job.resources[0].status.failed | default(0)) > 0
+      retries: 120
+      delay: 5
+
+    - name: "agent_tenancy | litellm | Job result"
+      ansible.builtin.assert:
+        that: (_at_job.resources[0].status.succeeded | default(0)) > 0
+        fail_msg: >-
+          LiteLLM key {{ _at_action }} failed; see the logs of Job
+          {{ agent_tenancy_litellm_namespace }}/agent-tenancy-{{ _at_action }} (user names only).
+        quiet: true
+  always:
+    - name: "agent_tenancy | litellm | Remove the key Secret"
+      kubernetes.core.k8s:
+        state: absent
+        api_version: v1
+        kind: Secret
+        namespace: "{{ agent_tenancy_litellm_namespace }}"
+        name: agent-tenancy-job

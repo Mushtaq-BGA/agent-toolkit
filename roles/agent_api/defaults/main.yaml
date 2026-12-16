@@ -1,0 +1,59 @@
+# Copyright (C) 2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+---
+# Agent services API: sandboxes, memory and MCP behind the platform credential
+# (Keycloak JWT with auth_type jwt, LiteLLM virtual key with litellm_vkey).
+agent_api_namespace: "agent-api"
+agent_api_auth_type: "{{ auth_type | default('jwt') }}"
+agent_api_replicas: 2
+# python:3.12-slim (multi-arch index); the service is stdlib only, code ships in a ConfigMap.
+agent_api_image: "docker.io/library/python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
+agent_api_resources:
+  requests: {cpu: 100m, memory: 128Mi}
+  limits: {cpu: "1", memory: 256Mi}
+
+# Gateway publishing (subdomain only: the API does not run under a path prefix).
+agent_api_gateway_publish: true
+agent_api_hostname: "agents.{{ base_domain_name | default('inteltoolkits.ai') }}"
+agent_api_route_timeout: "180s"
+
+# litellm_vkey: keys must carry user_id and metadata.<flag> = true to reach agent services.
+agent_api_litellm_url: "http://litellm.{{ litellm_namespace | default('litellm') }}.svc.cluster.local:4000"
+agent_api_key_metadata_flag: "agent_api"
+
+# jwt: same issuer and audience as the gateway; Keycloak's userinfo proves signature and session.
+agent_api_keycloak_internal: >-
+  http://keycloak-service.{{ keycloak_namespace | default('keycloak') }}.svc.cluster.local:8080{{
+  '/keycloak' if (routing_mode | default('subdomain')) == 'path' else '' }}
+agent_api_jwt_issuer: >-
+  {{ (('https://' ~ base_domain_name ~ '/keycloak') if (routing_mode | default('subdomain')) == 'path'
+      else ('https://keycloak.' ~ base_domain_name)) ~ '/realms/' ~ (keycloak_realm | default('inference')) }}
+agent_api_jwt_audience: "{{ keycloak_client_id | default('inference-client') }}"
+agent_api_required_group: ""   # Keycloak group a user must be in (empty = any realm user)
+
+# Backends
+agent_api_sandbox_namespace: "{{ agent_sandbox_namespace | default('agent-sandbox-system') }}"
+agent_api_warmpool: "python-pool"
+agent_api_redis_namespace: "{{ redis_stack_namespace | default('redis') }}"
+agent_api_redis_secret: "redis-stack-server-credentials"
+
+# Per-user limits
+agent_api_limits:
+  MAX_SANDBOXES_PER_USER: 3
+  SANDBOX_DEFAULT_TTL: 3600
+  SANDBOX_MAX_TTL: 14400
+  MAX_EXEC_TIMEOUT: 120
+  MAX_KV_KEYS_PER_USER: 1000
+  MAX_VALUE_BYTES: 65536
+  MAX_COLLECTIONS_PER_USER: 10
+  MAX_DOCS_PER_COLLECTION: 10000
+  MAX_VECTOR_DIM: 4096
+  AUTH_CACHE_TTL: 60
+
+# Lock the backends to agent-api (mesh AuthorizationPolicies). In-cluster apps that call
+# the sandbox router, Redis or pgvector directly must be listed here.
+agent_api_lockdown: true
+agent_api_router_extra_namespaces: []
+agent_api_redis_extra_namespaces: []
+agent_api_pgvector_allowed_namespaces: []
+agent_api_pgvector_namespace: "{{ pgvector_namespace | default('pgvector') }}"

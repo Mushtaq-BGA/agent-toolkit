@@ -1,0 +1,8 @@
+# Copyright (C) 2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+---
+# One kcadm call through the platform keycloak role (k8s_exec, admin login hidden).
+- name: "agent_tenancy | kcadm | {{ _kc_args[:2] | join(' ') }}"
+  ansible.builtin.include_role:
+    name: keycloak
+    tasks_from: kcadm.yaml

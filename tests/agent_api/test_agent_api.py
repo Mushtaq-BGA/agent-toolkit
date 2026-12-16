@@ -1,0 +1,418 @@
+# Copyright (C) 2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+"""Unit tests for roles/agent_api/files/agent_api.py (stdlib unittest, no cluster)."""
+
+import base64
+import importlib.util
+import json
+import pathlib
+import socket
+import struct
+import sys
+import unittest
+from dataclasses import replace
+
+SRC = pathlib.Path(__file__).resolve().parents[2] / "roles" / "agent_api" / "files" / "agent_api.py"
+spec = importlib.util.spec_from_file_location("agent_api", SRC)
+api = importlib.util.module_from_spec(spec)
+sys.modules["agent_api"] = api  # dataclasses resolve types through sys.modules
+spec.loader.exec_module(api)
+
+NOW = 1_800_000_000.0
+BASE = api.Settings(
+    auth_mode="litellm_vkey", litellm_url="http://litellm:4000", key_metadata_flag="agent_api",
+    jwt_issuer="https://kc/realms/inference", jwt_audience="inference-client",
+    userinfo_url="http://kc/userinfo", required_group="", sandbox_namespace="sbx", warmpool="pool",
+    router_url="http://router:8080", redis_host="r", redis_port=6379, redis_password="",
+    max_sandboxes=2, default_ttl=3600, max_ttl=7200, max_exec_timeout=120, max_body=1024,
+    max_output=100, max_kv_keys=2, max_value=64, max_collections=1, max_docs=2, max_dim=8,
+    auth_cache_ttl=60, ready_timeout=1)
+
+
+def jwt(claims):
+    enc = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b"=").decode()
+    return f"{enc({'alg': 'RS256'})}.{enc(claims)}.sig"
+
+
+class Fetch:
+    """Records calls and answers from a queue of (status, body)."""
+
+    def __init__(self, *answers):
+        self.answers = list(answers)
+        self.calls = []
+
+    def __call__(self, method, url, headers=None, body=None, timeout=30, context=None):
+        self.calls.append((method, url, headers, body))
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def vkey_info(**over):
+    info = {"user_id": "alice", "blocked": None, "expires": None, "metadata": {"agent_api": True}}
+    info.update(over)
+    return 200, {"key": "hashed", "info": info}
+
+
+class VkeyAuthTest(unittest.TestCase):
+    def auth(self, *answers):
+        self.fetch = Fetch(*answers)
+        return api.Authenticator(BASE, fetch=self.fetch, clock=lambda: NOW)
+
+    def test_valid_key_and_cache(self):
+        a = self.auth(vkey_info())
+        self.assertEqual(a.authenticate("Bearer sk-abc").user, "alice")
+        self.assertEqual(a.authenticate("Bearer sk-abc").user, "alice")
+        self.assertEqual(len(self.fetch.calls), 1)
+        self.assertEqual(self.fetch.calls[0][2]["Authorization"], "Bearer sk-abc")
+
+    def test_rejections(self):
+        cases = [
+            ("Bearer sk-x", (401, None), 401),
+            ("Bearer sk-x", vkey_info(blocked=True), 401),
+            ("Bearer sk-x", vkey_info(metadata={}), 403),
+            ("Bearer sk-x", vkey_info(user_id=""), 403),
+            ("Bearer sk-x", vkey_info(user_id="bad user"), 403),
+            ("Bearer sk-x", vkey_info(expires="2020-01-01T00:00:00Z"), 401),
+        ]
+        for header, answer, status in cases:
+            with self.subTest(answer=answer):
+                with self.assertRaises(api.ApiError) as ctx:
+                    self.auth(answer).authenticate(header)
+                self.assertEqual(ctx.exception.status, status)
+
+    def test_no_lookup_for_malformed(self):
+        for header in (None, "", "Basic x", "Bearer ", "Bearer eyJ.not-a-key", "Bearer sk-" + "a" * 9000):
+            with self.subTest(header=header):
+                a = self.auth()
+                with self.assertRaises(api.ApiError) as ctx:
+                    a.authenticate(header)
+                self.assertEqual(ctx.exception.status, 401)
+                self.assertEqual(self.fetch.calls, [])
+
+    def test_cache_bounded_by_key_expiry(self):
+        a = self.auth(vkey_info(expires="2027-01-15T08:00:10+00:00"), vkey_info())
+        a.authenticate("Bearer sk-abc")
+        until = list(a._cache.values())[0][1]
+        self.assertLessEqual(until, NOW + 60)
+
+
+class JwtAuthTest(unittest.TestCase):
+    S = replace(BASE, auth_mode="jwt")
+    GOOD = {"iss": "https://kc/realms/inference", "aud": ["inference-client"], "sub": "s1",
+            "exp": NOW + 300, "preferred_username": "bob"}
+
+    def auth(self, *answers, settings=None):
+        self.fetch = Fetch(*answers)
+        return api.Authenticator(settings or self.S, fetch=self.fetch, clock=lambda: NOW)
+
+    def test_valid(self):
+        a = self.auth((200, {"sub": "s1", "preferred_username": "bob"}))
+        self.assertEqual(a.authenticate("Bearer " + jwt(self.GOOD)).user, "bob")
+        self.assertEqual(self.fetch.calls[0][1], "http://kc/userinfo")
+
+    def test_azp_counts_as_audience(self):
+        claims = dict(self.GOOD, aud="account", azp="inference-client")
+        a = self.auth((200, {"sub": "s1", "preferred_username": "bob"}))
+        self.assertEqual(a.authenticate("Bearer " + jwt(claims)).user, "bob")
+
+    def test_claim_rejections_skip_keycloak(self):
+        for over in ({"iss": "https://evil"}, {"aud": ["other"]}, {"exp": NOW - 1}, {"exp": "soon"}):
+            with self.subTest(over=over):
+                a = self.auth()
+                with self.assertRaises(api.ApiError) as ctx:
+                    a.authenticate("Bearer " + jwt(dict(self.GOOD, **over)))
+                self.assertEqual(ctx.exception.status, 401)
+                self.assertEqual(self.fetch.calls, [])
+
+    def test_keycloak_rejections(self):
+        for answer in ((401, None), (200, {"sub": "other", "preferred_username": "bob"})):
+            with self.subTest(answer=answer):
+                with self.assertRaises(api.ApiError) as ctx:
+                    self.auth(answer).authenticate("Bearer " + jwt(self.GOOD))
+                self.assertEqual(ctx.exception.status, 401)
+
+    def test_required_group(self):
+        s = replace(self.S, required_group="workshop")
+        ok = self.auth((200, {"sub": "s1", "preferred_username": "bob", "groups": ["/workshop"]}), settings=s)
+        self.assertEqual(ok.authenticate("Bearer " + jwt(self.GOOD)).user, "bob")
+        no = self.auth((200, {"sub": "s1", "preferred_username": "bob", "groups": []}), settings=s)
+        with self.assertRaises(api.ApiError) as ctx:
+            no.authenticate("Bearer " + jwt(self.GOOD))
+        self.assertEqual(ctx.exception.status, 403)
+
+    def test_garbage_token(self):
+        for token in ("a.b", "a.!!!.c", "a." + base64.urlsafe_b64encode(b"[1]").decode() + ".c"):
+            with self.subTest(token=token):
+                with self.assertRaises(api.ApiError):
+                    self.auth().authenticate("Bearer " + token)
+
+
+class FakeKube:
+    def __init__(self):
+        self.claims = {}
+
+    def list_claims(self, owner, purpose=None):
+        return [c for c in self.claims.values()
+                if c["metadata"]["labels"][api.OWNER_LABEL] == owner
+                and (purpose is None or c["metadata"]["labels"][api.PURPOSE_LABEL] == purpose)]
+
+    def get_claim(self, name):
+        return self.claims.get(name)
+
+    def create_claim(self, body):
+        body["status"] = {"sandbox": {"name": "pool-abc"}, "conditions": [{"type": "Ready", "status": "True"}]}
+        self.claims[body["metadata"]["name"]] = body
+        return body
+
+    def delete_claim(self, name):
+        self.claims.pop(name, None)
+
+
+ALICE, BOB = api.Identity("alice"), api.Identity("bob")
+
+
+class SandboxTest(unittest.TestCase):
+    def setUp(self):
+        self.kube = FakeKube()
+        self.fetch = Fetch()
+        self.sbx = api.Sandboxes(BASE, self.kube, fetch=self.fetch, sleep=lambda _: None)
+        api.Kube.token = staticmethod(lambda: "sa-token")
+
+    def test_create_labels_ttl_and_limit(self):
+        view = self.sbx.create(ALICE, 600)
+        claim = self.kube.claims[view["id"]]
+        self.assertRegex(view["id"], api.SANDBOX_ID_RE)
+        self.assertEqual(claim["metadata"]["labels"][api.OWNER_LABEL], ALICE.owner)
+        self.assertEqual(claim["spec"]["lifecycle"]["shutdownPolicy"], "Delete")
+        self.assertEqual(claim["spec"]["warmPoolRef"], {"name": "pool"})
+        self.sbx.create(ALICE)
+        with self.assertRaises(api.ApiError) as ctx:
+            self.sbx.create(ALICE)
+        self.assertEqual(ctx.exception.status, 429)
+        self.sbx.create(BOB)  # limits are per user
+
+    def test_ttl_bounds(self):
+        for ttl in (59, 7201, "600", 1.5):
+            with self.subTest(ttl=ttl), self.assertRaises(api.ApiError):
+                self.sbx.create(ALICE, ttl)
+
+    def test_other_users_sandbox_is_not_found(self):
+        sid = self.sbx.create(ALICE)["id"]
+        for call in (lambda: self.sbx.execute(BOB, sid, "id", None), lambda: self.sbx.delete(BOB, sid)):
+            with self.assertRaises(api.ApiError) as ctx:
+                call()
+            self.assertEqual(ctx.exception.status, 404)
+        self.assertIn(sid, self.kube.claims)
+        self.assertEqual(self.fetch.calls, [])
+
+    def test_bad_ids_never_reach_kubernetes(self):
+        for sid in ("../x", "u-zzzz", "python-pool-abc", "u-0123456789-ABCDEFGH"):
+            with self.subTest(sid=sid), self.assertRaises(api.ApiError):
+                self.sbx.execute(ALICE, sid, "id", None)
+
+    def test_exec_headers_retry_and_caps(self):
+        sid = self.sbx.create(ALICE)["id"]
+        self.fetch.answers = [(502, None), OSError("reset"), (200, {"stdout": "x" * 500, "stderr": "", "exit_code": 0})]
+        out = self.sbx.execute(ALICE, sid, "echo", 999)
+        self.assertEqual(len(out["stdout"]), 100)
+        method, url, headers, body = self.fetch.calls[-1]
+        self.assertEqual(url, "http://router:8080/execute")
+        self.assertEqual(headers["X-Sandbox-ID"], "pool-abc")
+        self.assertEqual(headers["Authorization"], "Bearer sa-token")
+        self.assertEqual(body["timeout_seconds"], 120)
+
+    def test_exec_gives_up(self):
+        sid = self.sbx.create(ALICE)["id"]
+        self.fetch.answers = [(502, None)] * 5
+        with self.assertRaises(api.ApiError) as ctx:
+            self.sbx.execute(ALICE, sid, "id", None)
+        self.assertEqual(ctx.exception.status, 502)
+
+    def test_session_reuses_mcp_sandbox(self):
+        first = self.sbx.session(ALICE)
+        self.assertEqual(self.sbx.session(ALICE), first)
+        self.assertNotEqual(self.sbx.session(BOB), first)
+
+
+class KubeListTest(unittest.TestCase):
+    def test_terminating_claims_are_ignored(self):
+        k = api.Kube("sbx", host="https://k8s")
+        items = [{"metadata": {"name": "a"}}, {"metadata": {"name": "b", "deletionTimestamp": "2026-01-01T00:00:00Z"}}]
+        k._req = lambda method, path, body=None: (200, {"items": items})
+        self.assertEqual([c["metadata"]["name"] for c in k.list_claims("o")], ["a"])
+
+
+class CommandTest(unittest.TestCase):
+    def test_build(self):
+        self.assertEqual(api.build_command({"code": "print('a b')"}), "python3 -c 'print('\"'\"'a b'\"'\"')'")
+        self.assertEqual(api.build_command({"code": "ls | wc", "language": "shell"}), "sh -c 'ls | wc'")
+        self.assertEqual(api.build_command({"command": "python3 --version"}), "python3 --version")
+        for bad in ({}, {"code": 1}, {"code": "x", "language": "ruby"}, {"command": "  "}):
+            with self.subTest(bad=bad), self.assertRaises(api.ApiError):
+                api.build_command(bad)
+
+
+class RespTest(unittest.TestCase):
+    def test_encode(self):
+        self.assertEqual(api.resp_encode("SET", "k", b"\x00\r\n"), b"*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$3\r\n\x00\r\n\r\n")
+
+    def test_read(self):
+        a, b = socket.socketpair()
+        b.sendall(b"+OK\r\n:3\r\n$-1\r\n$3\r\na\r\n\r\n*2\r\n$1\r\nx\r\n:1\r\n-ERR boom\r\n")
+        r = api._Reader(a)
+        self.assertEqual([r.read(), r.read(), r.read(), r.read(), r.read()], ["OK", 3, None, b"a\r\n", [b"x", 1]])
+        with self.assertRaises(api.RedisError):
+            r.read()
+        a.close()
+        b.close()
+
+
+class FakeRedis:
+    def __init__(self):
+        self.calls = []
+        self.data, self.sets, self.indexes, self.prefixes = {}, {}, {}, {}
+        self.missing_msg = "Unknown index name"
+
+    def call(self, *args):
+        self.calls.append(args)
+        cmd = args[0]
+        if cmd == "SET":
+            self.data[args[1]] = args[2]
+            return "OK"
+        if cmd == "GET":
+            return self.data.get(args[1])
+        if cmd == "DEL":
+            return int(self.data.pop(args[1], None) is not None)
+        if cmd == "EXISTS":
+            return int(args[1] in self.data)
+        if cmd == "SADD":
+            self.sets.setdefault(args[1], set()).add(args[2])
+            return 1
+        if cmd == "SREM":
+            self.sets.get(args[1], set()).discard(args[2])
+            return 1
+        if cmd == "SISMEMBER":
+            return int(args[2] in self.sets.get(args[1], set()))
+        if cmd == "SCARD":
+            return len(self.sets.get(args[1], set()))
+        if cmd == "SMEMBERS":
+            return [m.encode() for m in self.sets.get(args[1], set())]
+        if cmd == "FT.INFO":
+            if args[1] not in self.indexes:
+                raise api.RedisError(self.missing_msg)
+            return [b"num_docs", str(self.indexes[args[1]]).encode()]
+        if cmd == "FT.CREATE":
+            self.indexes[args[1]] = 0
+            self.prefixes[args[1]] = args[6]
+            return "OK"
+        if cmd == "HSET":
+            for idx in self.indexes:
+                self.indexes[idx] += 1
+            return 3
+        if cmd == "FT.DROPINDEX":
+            self.indexes.pop(args[1], None)
+            return "OK"
+        if cmd == "FT.SEARCH":
+            return [1, f"{self.prefixes[args[1]]}d1".encode(),
+                    [b"text", b"hello", b"metadata", b"{}", b"score", b"0.1"]]
+        raise AssertionError(f"unexpected {args}")
+
+
+class MemoryTest(unittest.TestCase):
+    def setUp(self):
+        self.r = FakeRedis()
+        self.mem = api.Memory(BASE, self.r)
+
+    def test_keys_are_tenant_prefixed(self):
+        self.mem.kv_put(ALICE, "note", "v", None)
+        self.assertEqual(self.mem.kv_get(ALICE, "note"), "v")
+        with self.assertRaises(api.ApiError) as ctx:
+            self.mem.kv_get(BOB, "note")
+        self.assertEqual(ctx.exception.status, 404)
+        for args in self.r.calls:
+            if args[0] in ("SET", "GET", "SADD"):
+                self.assertTrue(args[1].startswith("u:"), args)
+
+    def test_validation_and_quota(self):
+        for key, value in (("a b", "v"), ("../x", "v"), ("k", 5), ("k", "x" * 65)):
+            with self.subTest(key=key), self.assertRaises(api.ApiError):
+                self.mem.kv_put(ALICE, key, value, None)
+        self.mem.kv_put(ALICE, "a", "1", None)
+        self.mem.kv_put(ALICE, "b", "1", None)
+        with self.assertRaises(api.ApiError) as ctx:
+            self.mem.kv_put(ALICE, "c", "1", None)
+        self.assertEqual(ctx.exception.status, 429)
+        self.mem.kv_put(ALICE, "a", "2", None)  # overwrite stays allowed
+        del self.r.data[f"u:{ALICE.owner}:kv:b"]  # expired
+        self.mem.kv_put(ALICE, "c", "1", None)
+        self.assertEqual(self.mem.kv_list(ALICE), ["a", "c"])
+
+    def test_vectors(self):
+        self.mem.vec_upsert(ALICE, "docs", {"id": "d1", "text": "hello", "embedding": [0.1, 0.2]})
+        create = [c for c in self.r.calls if c[0] == "FT.CREATE"][0]
+        self.assertEqual(create[1], f"idx:u:{ALICE.owner}:docs")
+        self.assertIn(f"u:{ALICE.owner}:vec:docs:", create)
+        hset = [c for c in self.r.calls if c[0] == "HSET"][0]
+        self.assertEqual(struct.unpack("<2f", hset[-1]), struct.unpack("<2f", struct.pack("<2f", 0.1, 0.2)))
+        with self.assertRaises(api.ApiError):  # collection limit 1
+            self.mem.vec_upsert(ALICE, "other", {"id": "d1", "embedding": [1.0]})
+        with self.assertRaises(api.ApiError):  # bob has no such collection
+            self.mem.vec_search(BOB, "docs", [0.1, 0.2], 3)
+        hits = self.mem.vec_search(ALICE, "docs", [0.1, 0.2], 3)
+        self.assertEqual(hits[0]["id"], "d1")
+        for bad in ({"id": "d", "embedding": "x"}, {"id": "d", "embedding": [1] * 9}, {"id": "a b", "embedding": [1]}):
+            with self.subTest(bad=bad), self.assertRaises(api.ApiError):
+                self.mem.vec_upsert(ALICE, "docs", bad)
+        with self.assertRaises(api.ApiError):
+            self.mem.vec_search(ALICE, "Bad Name", [1.0], 3)
+
+    def test_missing_index_wordings(self):
+        for msg in ("Unknown index name", "idx: no such index", "SEARCH_INDEX_NOT_FOUND Index not found: idx:u:x:d"):
+            with self.subTest(msg=msg):
+                self.r.missing_msg = msg
+                self.assertIsNone(self.mem._info("idx:none"))
+        self.r.missing_msg = "WRONGTYPE something else"
+        with self.assertRaises(api.RedisError):
+            self.mem._info("idx:none")
+
+
+class McpTest(unittest.TestCase):
+    def setUp(self):
+        self.kube = FakeKube()
+        self.fetch = Fetch()
+        sbx = api.Sandboxes(BASE, self.kube, fetch=self.fetch, sleep=lambda _: None)
+        api.Kube.token = staticmethod(lambda: "sa-token")
+        self.mcp = api.Mcp(sbx, api.Memory(BASE, FakeRedis()))
+
+    def rpc(self, method, params=None, mid=1):
+        return self.mcp.handle(ALICE, {"jsonrpc": "2.0", "id": mid, "method": method, "params": params or {}})
+
+    def test_handshake_and_list(self):
+        init = self.rpc("initialize", {"protocolVersion": "2025-03-26"})
+        self.assertEqual(init["result"]["protocolVersion"], "2025-03-26")
+        self.assertIsNone(self.mcp.handle(ALICE, {"jsonrpc": "2.0", "method": "notifications/initialized"}))
+        names = [t["name"] for t in self.rpc("tools/list")["result"]["tools"]]
+        self.assertIn("run_code", names)
+        self.assertEqual(self.rpc("nope")["error"]["code"], -32601)
+        self.assertEqual(self.mcp.handle(ALICE, {"id": 1})["error"]["code"], -32600)
+
+    def test_run_code_and_memory(self):
+        self.fetch.answers = [(200, {"stdout": "4\n", "stderr": "", "exit_code": 0}),
+                              (200, {"stdout": "", "stderr": "boom", "exit_code": 1})]
+        ok = self.rpc("tools/call", {"name": "run_code", "arguments": {"code": "print(2+2)"}})
+        self.assertEqual(ok["result"]["content"][0]["text"], "4\n")
+        self.assertFalse(ok["result"]["isError"])
+        bad = self.rpc("tools/call", {"name": "run_code", "arguments": {"code": "x"}})
+        self.assertTrue(bad["result"]["isError"])
+        self.assertEqual(len(self.kube.list_claims(ALICE.owner, "mcp")), 1)
+        self.rpc("tools/call", {"name": "memory_set", "arguments": {"key": "k", "value": "v"}})
+        got = self.rpc("tools/call", {"name": "memory_get", "arguments": {"key": "k"}})
+        self.assertEqual(got["result"]["content"][0]["text"], "v")
+        err = self.rpc("tools/call", {"name": "memory_get", "arguments": {"key": "../etc"}})
+        self.assertTrue(err["result"]["isError"])
+
+
+if __name__ == "__main__":
+    unittest.main()

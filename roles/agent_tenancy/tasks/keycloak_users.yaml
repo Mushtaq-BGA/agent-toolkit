@@ -1,0 +1,30 @@
+# Copyright (C) 2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+---
+- name: "agent_tenancy | keycloak | Read groups"
+  ansible.builtin.include_tasks: kcadm.yaml
+  vars:
+    _kc_args: [get, groups, -r, "{{ agent_tenancy_realm }}", -q, "search={{ agent_tenancy_group }}", --fields, "id,name"]
+
+- name: "agent_tenancy | keycloak | Create the group"
+  ansible.builtin.include_tasks: kcadm.yaml
+  vars:
+    _kc_args: [create, groups, -r, "{{ agent_tenancy_realm }}", -s, "name={{ agent_tenancy_group }}"]
+    _kc_write: true
+  when: _kc_kcadm.stdout | from_json | selectattr('name', 'eq', agent_tenancy_group) | list | length == 0
+
+- name: "agent_tenancy | keycloak | Group id"
+  ansible.builtin.include_tasks: kcadm.yaml
+  vars:
+    _kc_args: [get, groups, -r, "{{ agent_tenancy_realm }}", -q, "search={{ agent_tenancy_group }}", --fields, "id,name"]
+
+- name: "agent_tenancy | keycloak | Remember the group id"
+  ansible.builtin.set_fact:
+    _at_group_id: "{{ (_kc_kcadm.stdout | from_json | selectattr('name', 'eq', agent_tenancy_group) | first).id }}"
+
+- name: "agent_tenancy | keycloak | Users"
+  ansible.builtin.include_tasks: keycloak_user.yaml
+  loop: "{{ _at_users }}"
+  loop_control:
+    loop_var: _at_user
+    label: "{{ _at_user.user }}"

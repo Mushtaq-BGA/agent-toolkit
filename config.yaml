@@ -64,6 +64,24 @@ openshell_oidc_issuer: ""   # OIDC login (e.g. a Keycloak realm URL); empty = si
 # virtual key. On a bring-your-own cluster, also set kubernetes_cluster_cidr to its pod CIDR.
 litellm_allow_pod_network: "{{ openshell_enabled | bool }}"
 
+# --- Agent services API ---
+# agents.<domain>: sandboxes, memory and MCP behind the platform credential
+# (Keycloak JWT with auth_type jwt, LiteLLM virtual key with litellm_vkey).
+agent_api_enabled: true
+agent_api_namespace: "agent-api"
+# Lock the sandbox router, Redis and pgvector to agent-api; list other in-cluster callers.
+agent_api_lockdown: true
+agent_api_router_extra_namespaces: []
+agent_api_redis_extra_namespaces: []
+agent_api_pgvector_allowed_namespaces: []
+
+# --- Workshop tenants (off by default) ---
+# install agent_tenancy creates <prefix>01..NN with one credential each; teardown removes them.
+agent_tenancy_enabled: false
+agent_tenancy_count: 50
+agent_tenancy_key_duration: "24h"
+agent_tenancy_key_max_budget: 5.0
+
 # --- KubeRay (optional — disabled by default) ---
 kuberay_enabled: false
 kuberay_namespace: "ray-system"
@@ -76,6 +94,7 @@ litellm_allowed_namespaces:
   - "{{ litellm_namespace | default('litellm') }}"
   - "{{ agent_sandbox_namespace }}"
   - "{{ kuberay_namespace }}"
+  - "{{ agent_api_namespace }}"
 
 # --- Keycloak ---
 # Optional in LiteLLM mode: set keycloak_enabled: true for the realm.

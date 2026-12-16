@@ -1,0 +1,58 @@
+---
+# ALLOW policies deny every other mesh source, so only agent-api (and listed apps) reach the backends.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: sandbox-router-callers
+  namespace: {{ agent_api_sandbox_namespace }}
+spec:
+  selector:
+    matchLabels: {app: sandbox-router}
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            namespaces: {{ ([agent_api_namespace] + agent_api_router_extra_namespaces) | to_json }}
+      to:
+        - operation: {ports: ["8080"]}
+    - from:
+        - source:
+            namespaces: ["{{ monitoring_namespace | default('monitoring') }}"]
+      to:
+        - operation: {ports: ["9090"]}
+{% if redis_stack_enabled | default(true) | bool %}
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: redis-stack-callers
+  namespace: {{ agent_api_redis_namespace }}
+spec:
+  selector:
+    matchLabels: {app: redis-stack-server}
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            namespaces: {{ ([agent_api_namespace, agent_api_redis_namespace] + agent_api_redis_extra_namespaces) | to_json }}
+      to:
+        - operation: {ports: ["6379"]}
+{% endif %}
+{% if pgvector_enabled | default(true) | bool %}
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: pgvector-callers
+  namespace: {{ agent_api_pgvector_namespace }}
+spec:
+  selector:
+    matchLabels: {app.kubernetes.io/name: pgvector}
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            namespaces: {{ ([agent_api_pgvector_namespace] + agent_api_pgvector_allowed_namespaces) | to_json }}
+      to:
+        - operation: {ports: ["5432"]}
+{% endif %}

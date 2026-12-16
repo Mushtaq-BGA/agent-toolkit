@@ -1,0 +1,16 @@
+# Copyright (C) 2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+---
+- name: "agent_tenancy | validate | Credentials stored"
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Secret
+    namespace: "{{ agent_tenancy_namespace }}"
+    name: agent-tenancy-credentials
+  register: _at_val
+  failed_when: _at_val.resources | length == 0
+  no_log: true
+
+- name: "agent_tenancy | validate | Summary"
+  ansible.builtin.debug:
+    msg: "agent_tenancy: credentials for {{ ((_at_val.resources[0].data['users.json'] | b64decode) | from_json) | length }} users stored."

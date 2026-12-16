@@ -1,0 +1,59 @@
+# Copyright (C) 2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+---
+- name: "agent_tenancy | teardown | Read stored credentials"
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Secret
+    namespace: "{{ agent_tenancy_namespace }}"
+    name: agent-tenancy-credentials
+  register: _at_stored
+  no_log: true
+
+- name: "agent_tenancy | teardown | Users"
+  ansible.builtin.set_fact:
+    _at_users: >-
+      {% set v = (((_at_stored.resources | first | default({})).data | default({})).get('users.json', '') | b64decode or '[]') | from_json %}
+      {{ v if v is sequence and v is not string else [] }}
+  no_log: true
+
+- name: "agent_tenancy | teardown | Revoke LiteLLM keys"
+  ansible.builtin.include_tasks: litellm_job.yaml
+  vars:
+    _at_action: revoke
+    _at_users: "{{ _at_users | selectattr('mode', 'eq', 'litellm_vkey') | list }}"
+  when: _at_users | selectattr('mode', 'eq', 'litellm_vkey') | list | length > 0
+
+- name: "agent_tenancy | teardown | Delete Keycloak users"
+  ansible.builtin.include_tasks: keycloak_delete.yaml
+  loop: "{{ _at_users | selectattr('mode', 'eq', 'jwt') | list }}"
+  loop_control:
+    loop_var: _at_user
+    label: "{{ _at_user.user }}"
+
+# Sandboxes carry a hash of the user name, so each user's claims go with them.
+- name: "agent_tenancy | teardown | Users' sandboxes"
+  kubernetes.core.k8s:
+    state: absent
+    api_version: extensions.agents.x-k8s.io/v1beta1
+    kind: SandboxClaim
+    namespace: "{{ agent_api_sandbox_namespace | default('agent-sandbox-system') }}"
+    label_selectors: ["agent-api.intel.com/owner={{ (_at_user.user | hash('sha256'))[:20] }}"]
+  loop: "{{ _at_users }}"
+  loop_control:
+    loop_var: _at_user
+    label: "{{ _at_user.user }}"
+  failed_when: false   # the sandbox CRDs may already be gone
+
+- name: "agent_tenancy | teardown | Credentials"
+  kubernetes.core.k8s:
+    state: absent
+    api_version: v1
+    kind: Secret
+    namespace: "{{ agent_tenancy_namespace }}"
+    name: agent-tenancy-credentials
+
+- name: "agent_tenancy | teardown | Credentials file"
+  ansible.builtin.file:
+    path: "{{ agent_tenancy_credentials_file }}"
+    state: absent

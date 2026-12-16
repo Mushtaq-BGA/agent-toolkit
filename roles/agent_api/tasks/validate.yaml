@@ -1,0 +1,86 @@
+# Copyright (C) 2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+---
+- name: "agent_api | validate | Deployment ready"
+  kubernetes.core.k8s_info:
+    kind: Deployment
+    namespace: "{{ agent_api_namespace }}"
+    name: agent-api
+  register: _aa_val_deploy
+  failed_when: >-
+    _aa_val_deploy.resources | length == 0 or
+    (_aa_val_deploy.resources[0].status.readyReplicas | default(0)) < 1
+
+- name: "agent_api | validate | Mesh policies present"
+  kubernetes.core.k8s_info:
+    api_version: security.istio.io/v1
+    kind: AuthorizationPolicy
+    namespace: "{{ item.ns }}"
+    name: "{{ item.name }}"
+  loop: >-
+    {{ [{'ns': agent_api_namespace, 'name': 'agent-api-ingress'}]
+       + ([{'ns': agent_api_sandbox_namespace, 'name': 'sandbox-router-callers'},
+           {'ns': agent_api_redis_namespace, 'name': 'redis-stack-callers'}] if agent_api_lockdown | bool else []) }}
+  loop_control:
+    label: "{{ item.ns }}/{{ item.name }}"
+  register: _aa_val_pol
+  failed_when: _aa_val_pol.resources | length == 0
+  when: istio_enabled | default(false) | bool
+
+- name: "agent_api | validate | Does the agents host resolve"
+  ansible.builtin.getent:
+    database: ahostsv4
+    key: "{{ agent_api_hostname }}"
+  register: _aa_val_dns
+  failed_when: false
+
+- name: "agent_api | validate | Host not in DNS"
+  ansible.builtin.debug:
+    msg: "NOTICE: {{ agent_api_hostname }} does not resolve here, so the gateway checks were skipped."
+  when: _aa_val_dns.ansible_facts is not defined
+
+- name: "agent_api | validate | Through the gateway"
+  when: _aa_val_dns.ansible_facts is defined and agent_api_gateway_publish | bool
+  block:
+    - name: "agent_api | validate | Gateway CA"
+      ansible.builtin.include_role:
+        name: gateway
+        tasks_from: client_trust.yaml
+
+    - name: "agent_api | validate | CA file"
+      ansible.builtin.tempfile:
+        suffix: .crt
+      register: _aa_val_ca
+
+    - name: "agent_api | validate | Write the gateway CA"
+      ansible.builtin.copy:
+        content: "{{ gateway_trust.ca_pem }}"
+        dest: "{{ _aa_val_ca.path }}"
+        mode: "0600"
+      when: gateway_trust.ca_pem | length > 0
+
+    # Fail closed: no credential and a forged one are both refused.
+    - name: "agent_api | validate | Refuses requests without a valid credential"
+      ansible.builtin.uri:
+        url: "https://{{ agent_api_hostname }}/v1/whoami"
+        headers: "{{ item }}"
+        ca_path: "{{ _aa_val_ca.path if gateway_trust.ca_pem | length > 0 else omit }}"
+        use_proxy: false
+        timeout: 20
+        status_code: [401]
+      loop:
+        - {}
+        - {Authorization: "Bearer sk-not-a-real-key"}
+        - {Authorization: "Bearer eyJhbGciOiJub25lIn0.eyJzdWIiOiJ4In0."}
+      loop_control:
+        label: "{{ item.keys() | list | length }} header(s)"
+  always:
+    - name: "agent_api | validate | Remove the CA file"
+      ansible.builtin.file:
+        path: "{{ _aa_val_ca.path }}"
+        state: absent
+      when: _aa_val_ca.path is defined
+
+- name: "agent_api | validate | Summary"
+  ansible.builtin.debug:
+    msg: "agent_api validation passed (auth: {{ agent_api_auth_type }})."
