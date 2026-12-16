@@ -26,7 +26,7 @@
   ansible.builtin.include_tasks: kcadm.yaml
   vars:
     _kc_args: [get, clients, -r, "{{ agent_tenancy_realm }}", -q, "clientId={{ agent_tenancy_client_id }}",
-               --fields, "id,clientId,directAccessGrantsEnabled,attributes"]
+               --fields, "id,clientId,directAccessGrantsEnabled,attributes(*)"]
 
 - name: "agent_tenancy | keycloak | Remember the client"
   ansible.builtin.set_fact:
