@@ -60,8 +60,11 @@
         name: agent-tenancy-credentials
         namespace: "{{ agent_tenancy_namespace }}"
         labels: {app.kubernetes.io/managed-by: agent-tenancy}
+      # Other-mode entries stay so a later teardown can still revoke them.
       stringData:
-        users.json: "{{ _at_users | to_json }}"
+        users.json: >-
+          {{ (((_at_old if _at_old is sequence and _at_old is not string else [])
+               | rejectattr('mode', 'eq', agent_tenancy_auth_type) | list) + _at_users) | to_json }}
   no_log: true
 
 - name: "agent_tenancy | LiteLLM keys"

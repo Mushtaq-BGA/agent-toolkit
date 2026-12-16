@@ -45,6 +45,19 @@
     label: "{{ _at_user.user }}"
   failed_when: false   # the sandbox CRDs may already be gone
 
+- name: "agent_tenancy | teardown | Read the workshop client"
+  ansible.builtin.include_tasks: kcadm.yaml
+  vars:
+    _kc_args: [get, clients, -r, "{{ agent_tenancy_realm }}", -q, "clientId={{ agent_tenancy_client_id }}", --fields, id]
+  when: _at_users | selectattr('mode', 'eq', 'jwt') | list | length > 0
+
+- name: "agent_tenancy | teardown | Delete the workshop client"
+  ansible.builtin.include_tasks: kcadm.yaml
+  vars:
+    _kc_args: [delete, "clients/{{ (_kc_kcadm.stdout | from_json | first).id }}", -r, "{{ agent_tenancy_realm }}"]
+    _kc_write: true
+  when: _at_users | selectattr('mode', 'eq', 'jwt') | list | length > 0 and _kc_kcadm.stdout | from_json | length > 0
+
 - name: "agent_tenancy | teardown | Credentials"
   kubernetes.core.k8s:
     state: absent

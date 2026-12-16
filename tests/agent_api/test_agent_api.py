@@ -235,6 +235,11 @@ class SandboxTest(unittest.TestCase):
         self.assertEqual(self.sbx.session(ALICE), first)
         self.assertNotEqual(self.sbx.session(BOB), first)
 
+    def test_session_reuses_existing_api_sandbox(self):
+        api_sid = self.sbx.create(BOB)["id"]
+        self.assertEqual(self.sbx.session(BOB), api_sid)
+        self.assertEqual(len(self.kube.list_claims(BOB.owner)), 1)
+
 
 class KubeListTest(unittest.TestCase):
     def test_terminating_claims_are_ignored(self):

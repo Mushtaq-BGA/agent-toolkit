@@ -22,3 +22,7 @@ agent_tenancy_job_image: "{{ agent_api_image | default('docker.io/library/python
 # jwt users
 agent_tenancy_realm: "{{ keycloak_realm | default('inference') }}"
 agent_tenancy_group: "{{ agent_api_required_group | default('') or 'workshop' }}"
+# Public client users sign in with: device code (browser) and, for notebooks, password.
+agent_tenancy_client_id: "agent-workshop"
+agent_tenancy_client_password_grant: true
+agent_tenancy_token_audience: "{{ agent_api_jwt_audience | default(keycloak_client_id | default('inference-client')) }}"

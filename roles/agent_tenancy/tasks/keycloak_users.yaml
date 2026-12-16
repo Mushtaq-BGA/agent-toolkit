@@ -22,6 +22,42 @@
   ansible.builtin.set_fact:
     _at_group_id: "{{ (_kc_kcadm.stdout | from_json | selectattr('name', 'eq', agent_tenancy_group) | first).id }}"
 
+- name: "agent_tenancy | keycloak | Read the workshop client"
+  ansible.builtin.include_tasks: kcadm.yaml
+  vars:
+    _kc_args: [get, clients, -r, "{{ agent_tenancy_realm }}", -q, "clientId={{ agent_tenancy_client_id }}", --fields, "id,clientId"]
+
+# Created once; the audience mapper lets the token pass the gateway JWT check.
+- name: "agent_tenancy | keycloak | Create the workshop client"
+  ansible.builtin.include_tasks: kcadm.yaml
+  vars:
+    _kc_args:
+      - create
+      - clients
+      - -r
+      - "{{ agent_tenancy_realm }}"
+      - -s
+      - "clientId={{ agent_tenancy_client_id }}"
+      - -s
+      - publicClient=true
+      - -s
+      - standardFlowEnabled=false
+      - -s
+      - "directAccessGrantsEnabled={{ agent_tenancy_client_password_grant | bool | lower }}"
+      - -s
+      - 'attributes."oauth2.device.authorization.grant.enabled"=true'
+      - -s
+      - >-
+        protocolMappers={{ [
+          {'name': 'audience', 'protocol': 'openid-connect', 'protocolMapper': 'oidc-audience-mapper',
+           'config': {'included.client.audience': agent_tenancy_token_audience,
+                      'access.token.claim': 'true', 'id.token.claim': 'false'}},
+          {'name': 'groups', 'protocol': 'openid-connect', 'protocolMapper': 'oidc-group-membership-mapper',
+           'config': {'claim.name': 'groups', 'full.path': 'false', 'access.token.claim': 'true',
+                      'userinfo.token.claim': 'true', 'id.token.claim': 'false'}}] | to_json }}
+    _kc_write: true
+  when: _kc_kcadm.stdout | from_json | length == 0
+
 - name: "agent_tenancy | keycloak | Users"
   ansible.builtin.include_tasks: keycloak_user.yaml
   loop: "{{ _at_users }}"

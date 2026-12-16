@@ -414,9 +414,13 @@ class Sandboxes:
                 "exit_code": resp.get("exit_code")}
 
     def session(self, ident: Identity) -> str:
-        """The caller's MCP session sandbox, created on first use."""
-        for claim in self.kube.list_claims(ident.owner, "mcp"):
-            return claim["metadata"]["name"]
+        """Sandbox for MCP run_code: the user's MCP or ready API sandbox, else a new one."""
+        claims = self.kube.list_claims(ident.owner)
+        ready = [c for c in claims if claim_sandbox(c)[1]]
+        # One sandbox per user keeps the warm pool large enough for everyone.
+        for pick in ([c for c in ready if c["metadata"]["labels"].get(PURPOSE_LABEL) == "mcp"], ready):
+            if pick:
+                return pick[0]["metadata"]["name"]
         return self.create(ident, purpose="mcp")["id"]
 
 
