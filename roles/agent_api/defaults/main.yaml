@@ -16,6 +16,18 @@ agent_api_resources:
 agent_api_gateway_publish: true
 agent_api_hostname: "agents.{{ base_domain_name | default('inteltoolkits.ai') }}"
 agent_api_route_timeout: "180s"
+# Unified URL: also serve the agent paths on the LiteLLM API host, so one base URL and key
+# cover models and agents. The route lives in the host's namespace (hosts are granted per namespace).
+agent_api_unified_url: false
+agent_api_unified_host: "{{ litellm_hostname | default('litellm.' ~ (base_domain_name | default('inteltoolkits.ai'))) }}"
+agent_api_unified_namespace: "{{ litellm_namespace | default('litellm') }}"
+agent_api_unified_listener: "litellm"   # ListenerSet and listener that serve that host
+# HTTPRoute matches; LiteLLM does not publish these (litellm_public_paths), keep them disjoint.
+agent_api_unified_matches:
+  - path: {type: PathPrefix, value: /v1/sandboxes}
+  - path: {type: PathPrefix, value: /v1/memory}
+  - path: {type: Exact, value: /v1/whoami}
+  - path: {type: Exact, value: /mcp}
 
 # litellm_vkey: keys must carry user_id and metadata.<flag> = true to reach agent services.
 agent_api_litellm_url: "http://litellm.{{ litellm_namespace | default('litellm') }}.svc.cluster.local:4000"

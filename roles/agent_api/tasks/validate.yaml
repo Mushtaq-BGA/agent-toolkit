@@ -74,6 +74,25 @@
         - {Authorization: "Bearer eyJhbGciOiJub25lIn0.eyJzdWIiOiJ4In0."}
       loop_control:
         label: "{{ item.keys() | list | length }} header(s)"
+
+    - name: "agent_api | validate | Does the unified host resolve"
+      ansible.builtin.getent:
+        database: ahostsv4
+        key: "{{ agent_api_unified_host }}"
+      register: _aa_val_unified_dns
+      failed_when: false
+      when: agent_api_unified_url | bool
+
+    # A 401 from agent-api proves the path reaches it, not LiteLLM's 404.
+    - name: "agent_api | validate | Unified host serves the agent paths"
+      ansible.builtin.uri:
+        url: "https://{{ agent_api_unified_host }}/v1/whoami"
+        headers: {Authorization: "Bearer sk-not-a-real-key"}
+        ca_path: "{{ _aa_val_ca.path if gateway_trust.ca_pem | length > 0 else omit }}"
+        use_proxy: false
+        timeout: 20
+        status_code: [401]
+      when: agent_api_unified_url | bool and _aa_val_unified_dns.ansible_facts is defined
   always:
     - name: "agent_api | validate | Remove the CA file"
       ansible.builtin.file:

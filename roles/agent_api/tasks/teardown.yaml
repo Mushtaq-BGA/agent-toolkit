@@ -11,6 +11,11 @@
     gateway_publish_host: "{{ agent_api_hostname }}"
     gateway_publish_mode: subdomain
 
+- name: "agent_api | teardown | Unified URL route"
+  ansible.builtin.include_tasks: unified_url.yaml
+  vars:
+    _aa_unified_state: absent
+
 - name: "agent_api | teardown | Users' sandboxes"
   kubernetes.core.k8s:
     state: absent

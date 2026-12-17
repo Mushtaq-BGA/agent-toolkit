@@ -1,0 +1,93 @@
+# Copyright (C) 2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+---
+# Agent paths on the LiteLLM API host. The host's namespace owns the route, and a
+# ReferenceGrant here lets only that route reach the agent-api Service.
+- name: "agent_api | unified | Needs subdomain ListenerSet publishing"
+  ansible.builtin.assert:
+    that:
+      - gateway_publish.mode | default('subdomain') == 'subdomain'
+      - gateway_publish.attach | default('listenerset') == 'listenerset'
+    fail_msg: "agent_api_unified_url needs routing_mode subdomain and ListenerSet attach mode."
+    quiet: true
+  when: _aa_unified_state == 'present'
+
+- name: "agent_api | unified | Host owner namespace exists"
+  kubernetes.core.k8s_info:
+    kind: Namespace
+    name: "{{ agent_api_unified_namespace }}"
+  register: _aa_unified_ns
+
+- name: "agent_api | unified | Allow the route to reach agent-api"
+  kubernetes.core.k8s:
+    state: "{{ _aa_unified_state }}"
+    definition:
+      apiVersion: gateway.networking.k8s.io/v1beta1
+      kind: ReferenceGrant
+      metadata:
+        name: agent-api-unified
+        namespace: "{{ agent_api_namespace }}"
+      spec:
+        from:
+          - group: gateway.networking.k8s.io
+            kind: HTTPRoute
+            namespace: "{{ agent_api_unified_namespace }}"
+        to:
+          - group: ""
+            kind: Service
+            name: agent-api
+
+- name: "agent_api | unified | Route on {{ agent_api_unified_host }}"
+  kubernetes.core.k8s:
+    state: "{{ _aa_unified_state }}"
+    definition:
+      apiVersion: gateway.networking.k8s.io/v1
+      kind: HTTPRoute
+      metadata:
+        name: agent-api-unified
+        namespace: "{{ agent_api_unified_namespace }}"
+      spec:
+        parentRefs:
+          - group: gateway.networking.k8s.io
+            kind: ListenerSet
+            name: "{{ agent_api_unified_listener }}"
+            namespace: "{{ agent_api_unified_namespace }}"
+            sectionName: "{{ agent_api_unified_listener }}"
+        hostnames:
+          - "{{ agent_api_unified_host }}"
+        rules:
+          - matches: "{{ agent_api_unified_matches }}"
+            backendRefs:
+              - {name: agent-api, namespace: "{{ agent_api_namespace }}", port: 8080}
+            timeouts:
+              request: "{{ agent_api_route_timeout }}"
+  when: _aa_unified_ns.resources | length > 0
+
+# Same auth stance as the agents host: in litellm_vkey mode agent-api checks the key itself.
+- name: "agent_api | unified | Gateway auth for the route"
+  ansible.builtin.include_role:
+    name: gateway
+    tasks_from: route_auth_exempt.yaml
+  vars:
+    gateway_route_name: agent-api-unified
+    gateway_route_namespace: "{{ agent_api_unified_namespace }}"
+    gateway_route_policy_name: agent-api-unified-no-auth
+    gateway_route_state: >-
+      {{ 'present' if _aa_unified_state == 'present' and agent_api_auth_type == 'litellm_vkey' else 'absent' }}
+  when: _aa_unified_ns.resources | length > 0
+
+- name: "agent_api | unified | Route accepted"
+  kubernetes.core.k8s_info:
+    api_version: gateway.networking.k8s.io/v1
+    kind: HTTPRoute
+    name: agent-api-unified
+    namespace: "{{ agent_api_unified_namespace }}"
+  register: _aa_unified_route
+  until: >-
+    (_aa_unified_route.resources | first | default({})).status.parents | default([])
+      | map(attribute='conditions') | flatten
+      | selectattr('type', 'in', ['Accepted', 'ResolvedRefs']) | selectattr('status', 'eq', 'True')
+      | list | length >= 2
+  retries: 24
+  delay: 5
+  when: _aa_unified_state == 'present'

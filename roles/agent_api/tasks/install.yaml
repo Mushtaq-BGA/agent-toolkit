@@ -172,8 +172,14 @@
     gateway_route_policy_name: agent-api-no-auth
     gateway_route_state: "{{ 'present' if agent_api_auth_type == 'litellm_vkey' else 'absent' }}"
 
+- name: "agent_api | Unified URL"
+  ansible.builtin.include_tasks: unified_url.yaml
+  vars:
+    _aa_unified_state: "{{ 'present' if agent_api_gateway_publish | bool and agent_api_unified_url | bool else 'absent' }}"
+
 - name: "agent_api | Install complete"
   ansible.builtin.debug:
     msg:
       - "Agent API: https://{{ agent_api_hostname }}  (auth: {{ agent_api_auth_type }})"
+      - "{{ 'Unified URL: https://' ~ agent_api_unified_host ~ ' (models + agents, one key)' if agent_api_unified_url | bool else 'Unified URL: off' }}"
       - "REST: /v1/sandboxes, /v1/memory/kv, /v1/memory/collections   MCP: /mcp"
