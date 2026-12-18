@@ -28,6 +28,10 @@ def call(method, path, body=None):
         return err.code, None
 
 
+def alias(user):
+    return f"agent-tenancy-{user['user']}"
+
+
 def main():
     with open("/creds/users.json", encoding="utf-8") as fh:
         users = json.load(fh)
@@ -37,9 +41,12 @@ def main():
     settings = {"max_budget": conf["max_budget"], "rpm_limit": conf["rpm_limit"], "models": conf["models"]}
     failed = 0
     if ACTION == "revoke":
-        status, _ = call("POST", "/key/delete", {"keys": [u["credential"] for u in users]})
-        print(f"revoke {len(users)} keys: HTTP {status}")
-        sys.exit(0 if status in (200, 404) else 1)
+        # By alias, one user at a time: also removes keys the stored credentials lost track of.
+        for u in users:
+            status, _ = call("POST", "/key/delete", {"key_aliases": [alias(u)]})
+            failed += status not in (200, 404)
+            print(f"revoke {u['user']}: HTTP {status}")
+        sys.exit(1 if failed else 0)
     for u in users:
         meta = {flag: True, "tenant": u["user"], "managed_by": "agent_tenancy"}
         status, _ = call("GET", f"/key/info?key={u['credential']}")
@@ -47,8 +54,10 @@ def main():
             # Existing key: refresh limits; its expiry stays as first issued.
             status, _ = call("POST", "/key/update", {"key": u["credential"], "metadata": meta, **settings})
         else:
+            # A stale key may still hold the alias, and aliases must be unique.
+            call("POST", "/key/delete", {"key_aliases": [alias(u)]})
             status, _ = call("POST", "/key/generate", {
-                "key": u["credential"], "user_id": u["user"], "key_alias": f"agent-tenancy-{u['user']}",
+                "key": u["credential"], "user_id": u["user"], "key_alias": alias(u),
                 "duration": conf["duration"], "metadata": meta, **settings})
         ok = status == 200
         failed += not ok
