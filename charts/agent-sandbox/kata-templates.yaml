@@ -43,6 +43,12 @@ spec:
         - name: api
           containerPort: 8888
           protocol: TCP
+        # Ready only once the runtime answers, so a claim never gets a pod whose server isn't up yet.
+        readinessProbe:
+          httpGet: {path: /, port: api}
+          periodSeconds: 1
+          timeoutSeconds: 2
+          failureThreshold: 3
         resources:
           requests:
             cpu: "250m"
