@@ -210,7 +210,7 @@ class Toolkit:
         try:
             return self._call("GET", "/v1/routers")
         except ToolkitError as err:
-            if err.status == 404:
+            if err.status in (404, 405):
                 return None
             raise
 
