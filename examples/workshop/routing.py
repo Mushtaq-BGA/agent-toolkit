@@ -64,6 +64,12 @@ def price(prices: dict[str, dict[str, Any]], model: str, tokens_in: int, tokens_
     return tokens_in * (info.get("input") or 0) + tokens_out * (info.get("output") or 0)
 
 
+def cost_tag(prices: dict[str, dict[str, Any]], model: str) -> str:
+    """Demo framing: an unpriced model is self-hosted and free, a priced one stands in for a paid API."""
+    info = prices.get(model) or {}
+    return "paid API" if (info.get("input") or info.get("output")) else "self-hosted, free"
+
+
 def send(client: Any, model: str, label: str, prompt: str, prices: dict, max_tokens: int = 150) -> Result:
     """One non-streaming, uncached call; cost from x-litellm-response-cost, else tokens x price."""
     t0 = time.perf_counter()
@@ -153,12 +159,12 @@ class RouteRace:
 
         c = self.costs()
         rows = [(self.name, c["router"], PALETTE[len(self.lanes) % len(PALETTE)]),
-                (f"always {self.large}", c["large"], self.color[self.large]),
-                (f"always {self.small}", c["small"], self.color[self.small])]
+                (f"always {self.large} ({cost_tag(self.prices, self.large)})", c["large"], self.color[self.large]),
+                (f"always {self.small} ({cost_tag(self.prices, self.small)})", c["small"], self.color[self.small])]
         top = max(v for _, v, _ in rows) or 1
         for i, (name, v, col) in enumerate(rows):
             cx.barh(i, v * 1e6, height=0.45, color=col)
-            cx.text(0, i - 0.33, name + ("" if i == 0 else " (estimate)"), fontsize=8.5, color=INK, va="bottom")
+            cx.text(0, i - 0.33, name, fontsize=8.5, color=INK, va="bottom")
             cx.text(v * 1e6 + top * 1e6 * 0.02, i, f"{v * 1e6:,.0f}", fontsize=9, color=INK, va="center")
         cx.set_xlim(0, top * 1e6 * 1.3)
         cx.set_ylim(2.6, -0.8)
@@ -169,7 +175,7 @@ class RouteRace:
         for side in cx.spines.values():
             side.set_visible(False)
         saved = 100 * (1 - c["router"] / c["large"]) if c["large"] else 0
-        cx.set_title(f"notional cost, µ$   saved vs always-large: {saved:.0f}%", loc="left", color=INK, fontsize=9.5)
+        cx.set_title(f"notional cost, µ$   saved vs always {self.large}: {saved:.0f}%", loc="left", color=INK, fontsize=9.5)
         self.fig.tight_layout()
         self.handle.update(self.fig)
 
@@ -214,8 +220,9 @@ def summary(results: list[Result], prices: dict, small: str, large: str) -> dict
              "small": sum(price(prices, small, r.tokens_in, r.tokens_out) for r in results)}
     display(Markdown("\n".join(rows)))
     n = len(results) or 1
-    for key, name in [("router", "routed"), ("large", f"always {large} (estimate)"), ("small", f"always {small} (estimate)")]:
-        print(f"{name:32} {micro(total[key]):>12}   ${total[key] / n * 1000:.4f} per 1,000 calls (notional)")
+    for key, name in [("router", "routed"), ("large", f"always {large} ({cost_tag(prices, large)})"),
+                      ("small", f"always {small} ({cost_tag(prices, small)})")]:
+        print(f"{name:44} {micro(total[key]):>12}   ${total[key] / n * 1000:.4f} per 1,000 calls (notional)")
     if total["large"]:
-        print(f"saved vs always {large}: {100 * (1 - total['router'] / total['large']):.0f}%")
+        print(f"saved vs always {large} ({cost_tag(prices, large)}): {100 * (1 - total['router'] / total['large']):.0f}%")
     return total
