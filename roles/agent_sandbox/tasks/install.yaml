@@ -127,6 +127,14 @@
     src: "{{ role_path }}/../../charts/agent-sandbox/default-templates.yaml"
   register: _sandbox_template
 
+# The controller injects public resolvers only when dnsPolicy is unset and drops dnsConfig.options.
+- name: "agent_sandbox | Sandbox DNS settings for the SandboxTemplates"
+  ansible.builtin.set_fact:
+    _asb_dns_patch: >-
+      {{ {} if agent_sandbox_dns_options | length == 0 else
+         {'spec': {'podTemplate': {'spec': {'dnsPolicy': 'None', 'dnsConfig': {
+           'nameservers': agent_sandbox_dns_nameservers, 'options': agent_sandbox_dns_options}}}}} }}
+
 - name: "agent_sandbox | Apply default SandboxTemplate"
   kubernetes.core.k8s:
     state: present
@@ -135,7 +143,7 @@
          | replace('python-runtime-sandbox:AGENT_SANDBOX_VERSION', agent_sandbox_python_runtime_image)
          | replace('AGENT_SANDBOX_VERSION', agent_sandbox_version)
          | replace('imagePullPolicy: Never', 'imagePullPolicy: IfNotPresent')
-         | from_yaml_all | list }}
+         | from_yaml_all | map('combine', _asb_dns_patch, recursive=True) | list }}
 
 # The controller's template NetworkPolicies select a label warm-pool sandboxes never carry, and a
 # claimed sandbox loses its warm-pool label; sandbox-name-hash stays on every sandbox pod for its life.
@@ -226,7 +234,7 @@
         - name: "agent_sandbox | Template and apply kata SandboxTemplate"
           kubernetes.core.k8s:
             state: present
-            definition: "{{ kata_templates_content['content'] | b64decode | regex_replace('KATA_RUNTIME_CLASS', kata_template_runtime_class | trim) | regex_replace('KATA_NODE_LABEL_KEY', kata_node_label_key) | regex_replace('python-runtime-sandbox:AGENT_SANDBOX_VERSION', agent_sandbox_python_runtime_image) | regex_replace('imagePullPolicy: Never', 'imagePullPolicy: IfNotPresent') | from_yaml_all | list }}"
+            definition: "{{ kata_templates_content['content'] | b64decode | regex_replace('KATA_RUNTIME_CLASS', kata_template_runtime_class | trim) | regex_replace('KATA_NODE_LABEL_KEY', kata_node_label_key) | regex_replace('python-runtime-sandbox:AGENT_SANDBOX_VERSION', agent_sandbox_python_runtime_image) | regex_replace('imagePullPolicy: Never', 'imagePullPolicy: IfNotPresent') | from_yaml_all | map('combine', _asb_dns_patch, recursive=True) | list }}"
 
         - name: "agent_sandbox | Verify kata SandboxTemplate created"
           kubernetes.core.k8s_info:

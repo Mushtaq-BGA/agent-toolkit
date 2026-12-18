@@ -38,6 +38,13 @@ agent_sandbox_router_manifests:
   - pdb.yaml
   - networkpolicy.yaml
 
+# Sandbox DNS: same public resolvers the controller injects, plus resolver options so blocked
+# lookups fail in ~1 s instead of ~10 s. Empty options leave DNS to the controller default.
+agent_sandbox_dns_nameservers: ["8.8.8.8", "1.1.1.1"]
+agent_sandbox_dns_options:
+  - {name: timeout, value: "1"}
+  - {name: attempts, value: "1"}
+
 # Default python SandboxWarmPool — pre-warmed sandbox pods for low-latency
 # code execution. Set size to 0 to disable pre-creating warm pods.
 agent_sandbox_python_warm_pool_name: "python-pool"
