@@ -75,6 +75,23 @@ def strip_think(text: str | None) -> str:
     return _THINK.sub("", text or "").strip()
 
 
+_NUMERIC = re.compile(r"^[-+]?[$]?[\d.,/]+(\s?(µ\$|s|%))?$|^-$")
+
+
+def table(header: list[str], rows: list[list[Any]]) -> None:
+    """Show rows as an HTML table; Markdown would read the "$" in prices as LaTeX math."""
+    import html
+
+    from IPython.display import HTML, display
+
+    cells = [[html.escape(str(v)) for v in row] for row in rows]
+    right = [bool(cells) and all(_NUMERIC.match(r[i]) for r in cells) for i in range(len(header))]
+    style = lambda i: ' style="text-align:right"' if right[i] else ' style="text-align:left"'
+    head = "".join(f"<th{style(i)}>{html.escape(h)}</th>" for i, h in enumerate(header))
+    body = "".join("<tr>" + "".join(f"<td{style(i)}>{v}</td>" for i, v in enumerate(r)) + "</tr>" for r in cells)
+    display(HTML(f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"))
+
+
 class ToolkitError(RuntimeError):
     def __init__(self, message: str, status: int | None = None):
         super().__init__(message)

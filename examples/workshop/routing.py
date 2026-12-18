@@ -8,9 +8,9 @@ from dataclasses import dataclass
 from typing import Any
 
 import matplotlib.pyplot as plt
-from IPython.display import Markdown, display
 
-from toolkit import strip_think
+from IPython.display import display
+from toolkit import strip_think, table
 
 PALETTE = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac"]
 INK, INK_2, GRID = "#1d1d1f", "#6e6e73", "#e8e8ed"
@@ -210,15 +210,13 @@ def run(client: Any, model: str, prices: dict, lanes: list[str], steps=AGENT_STE
 
 
 def summary(results: list[Result], prices: dict, small: str, large: str) -> dict[str, float]:
-    """Markdown table per step, then totals; always-* columns reuse the same token counts."""
-    rows = ["| step | tier | score | served by | tokens in/out | cost |", "|---|---|---|---|---|---|"]
-    for r in results:
-        rows.append(f"| {r.label} | {r.tier or '-'} | {'-' if r.score is None else f'{r.score:.2f}'} | "
-                    f"{r.served} | {r.tokens_in}/{r.tokens_out} | {micro(r.cost)} |")
+    """Table per step, then totals; always-* columns reuse the same token counts."""
+    rows = [[r.label, r.tier or "-", "-" if r.score is None else f"{r.score:.2f}", r.served,
+             f"{r.tokens_in}/{r.tokens_out}", micro(r.cost)] for r in results]
     total = {"router": sum(r.cost for r in results),
              "large": sum(price(prices, large, r.tokens_in, r.tokens_out) for r in results),
              "small": sum(price(prices, small, r.tokens_in, r.tokens_out) for r in results)}
-    display(Markdown("\n".join(rows)))
+    table(["step", "tier", "score", "served by", "tokens in/out", "cost"], rows)
     n = len(results) or 1
     for key, name in [("router", "routed"), ("large", f"always {large} ({cost_tag(prices, large)})"),
                       ("small", f"always {small} ({cost_tag(prices, small)})")]:
