@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import matplotlib.pyplot as plt
+from matplotlib.patches import FancyBboxPatch
 
 from IPython.display import display
 from toolkit import strip_think, table
@@ -109,16 +110,24 @@ def micro(dollars: float) -> str:
 
 
 class RouteRace:
-    """Lanes per model; each prompt is a dot that moves into the lane it was routed to, plus a running cost panel."""
+    """Flow view: queued prompts on the left, the router bar in the middle, model boxes on the right,
+    each prompt travelling through the bar to the model that answered it; plus a running cost panel."""
 
-    def __init__(self, lanes: list[str], prices: dict, title: str, name: str = "routed", frames: int = 4):
-        self.lanes, self.prices, self.title, self.frames = lanes, prices, title, frames
+    QX, BAR_X, BAR_W, BOX_X, BOX_W, MID = 2.3, 4.8, 0.45, 7.2, 2.7, 0.5
+
+    def __init__(self, lanes: list[str], prices: dict, title: str, name: str = "routed", frames: int = 6,
+                 steps=AGENT_STEPS):
+        self.lanes, self.prices, self.title, self.frames = list(lanes), prices, title, frames
         self.name = name
-        self.color = {m: PALETTE[i % len(PALETTE)] for i, m in enumerate(lanes)}
+        self.color = {m: PALETTE[i % len(PALETTE)] for i, m in enumerate(self.lanes)}
         self.small, self.large = lanes[0], lanes[-1]
+        self.labels = [label for label, _ in steps]
+        self.gone: set[str] = set()  # routed or failed, so no longer queued
         self.results: list[Result] = []
+        self.last: Result | None = None
         self.fig, (self.ax, self.cx) = plt.subplots(
             1, 2, figsize=(13, 5), gridspec_kw={"width_ratios": [3, 1.25]}, dpi=90)
+        self.fig.subplots_adjust(left=0.01, right=0.98, top=0.88, bottom=0.08, wspace=0.08)
         plt.close(self.fig)  # shown only through the display handle, not again at cell end
         self.handle = display(self.fig, display_id=True)
 
@@ -128,42 +137,63 @@ class RouteRace:
                 "large": sum(price(self.prices, self.large, r.tokens_in, r.tokens_out) for r in rs),
                 "small": sum(price(self.prices, self.small, r.tokens_in, r.tokens_out) for r in rs)}
 
-    def _lane_y(self, model: str) -> float:
-        return float(self.lanes.index(model)) if model in self.lanes else len(self.lanes) - 0.5
+    def _box_y(self, model: str) -> float:
+        if model not in self.lanes:  # a fallback or unexpected model still gets its own box
+            self.lanes.append(model)
+            self.color[model] = PALETTE[(len(self.lanes) - 1) % len(PALETTE)]
+        n, i = len(self.lanes), self.lanes.index(model)
+        return self.MID if n == 1 else 0.8 - i * 0.6 / (n - 1)
 
-    def _draw(self, moving: tuple[str, float, float] | None = None, status: str = "") -> None:
-        ax, cx, n = self.ax, self.cx, max(len(AGENT_STEPS), len(self.results))
-        ax.clear(); cx.clear()
-        for i, m in enumerate(self.lanes):
-            ax.axhspan(i - 0.42, i + 0.42, color=GRID, alpha=0.55, lw=0)
-            ax.text(-0.75, i, m, ha="right", va="center", color=INK, fontsize=10)
-            ax.plot(-0.45, i, "o", ms=9, color=self.color[m], clip_on=False)
-        for x, r in enumerate(self.results, start=1):
-            y = self._lane_y(r.served)
-            ax.plot(x, y, "o", ms=11, color=self.color.get(r.served, INK_2), mec="white", mew=2)
-            ax.text(x, y + 0.2, r.label, rotation=30, ha="left", va="bottom", fontsize=8.5, color=INK)
-            if r.tier:
-                tag = r.tier + (f" {r.score:.2f}" if r.score is not None else "")
-                ax.text(x + 0.1, y - 0.2, tag, rotation=30, ha="right", va="top", fontsize=7.5, color=INK_2)
+    def _flow(self, moving: tuple[str, float, float] | None, active: str | None) -> None:
+        ax, bar_l, bar_r = self.ax, self.BAR_X - self.BAR_W / 2, self.BAR_X + self.BAR_W / 2
+        ax.clear()
+        ax.set_xlim(0, 10); ax.set_ylim(0, 1); ax.axis("off")
+        # Left: prompts still waiting, in send order.
+        queued = [lb for lb in self.labels if lb not in self.gone and (not moving or lb != moving[0])]
+        ax.text(1.2, 0.92, f"requests ({len(queued)} waiting)", ha="center", color=INK_2, fontsize=9)
+        for k, lb in enumerate(queued[:11]):
+            ax.text(1.2, 0.85 - k * 0.07, lb, ha="center", va="center", fontsize=8.5, color=INK,
+                    bbox={"boxstyle": "round,pad=0.3", "fc": "white", "ec": GRID})
+        ax.annotate("", (bar_l, self.MID), (self.QX, self.MID),
+                    arrowprops={"arrowstyle": "-|>", "color": GRID, "lw": 1.5})
+        # Middle: the router bar.
+        ax.add_patch(FancyBboxPatch((bar_l, 0.12), self.BAR_W, 0.76, boxstyle="round,pad=0,rounding_size=0.12",
+                                    fc=INK, ec="none", alpha=0.85))
+        ax.text(self.BAR_X, 0.93, self.name, ha="center", color=INK, fontsize=10, weight="bold")
+        ax.text(self.BAR_X, 0.05, "router: picks a model per prompt", ha="center", color=INK_2, fontsize=8)
+        if self.last and self.last.tier:
+            tag = self.last.tier + (f" {self.last.score:.2f}" if self.last.score is not None else "")
+            ax.text(self.BAR_X, self.MID, tag, ha="center", va="center", rotation=90, color="white", fontsize=8.5)
+        # Right: one box per model with its count and latest prompts.
+        for m in list(self.lanes):
+            y, col = self._box_y(m), self.color[m]
+            hot = m == active
+            ax.plot([bar_r, self.BOX_X], [self.MID, y], color=col if hot else GRID, lw=2.5 if hot else 1.5, zorder=0)
+            ax.add_patch(FancyBboxPatch((self.BOX_X, y - 0.11), self.BOX_W, 0.22,
+                                        boxstyle="round,pad=0,rounding_size=0.05", fc=col,
+                                        alpha=0.22 if hot else 0.1, ec=col, lw=1.5))
+            mine = [r.label for r in self.results if r.served == m]
+            ax.text(self.BOX_X + 0.15, y + 0.06, m, va="center", color=INK, fontsize=10, weight="bold")
+            ax.text(self.BOX_X + 0.15, y, f"{len(mine)} request{'' if len(mine) == 1 else 's'} · {cost_tag(self.prices, m)}",
+                    va="center", color=INK_2, fontsize=8)
+            ax.text(self.BOX_X + 0.15, y - 0.06, ", ".join(mine[-3:]), va="center", color=INK, fontsize=7.5)
         if moving:
             label, x, y = moving
-            ax.plot(x, y, "o", ms=11, color=INK_2, mec="white", mew=2)
-            ax.text(x, y + 0.2, label, rotation=30, ha="left", va="bottom", fontsize=8.5, color=INK)
-        ax.set_xlim(-0.2, n + 0.8)
-        ax.set_ylim(-0.6, len(self.lanes) - 0.1)
-        ax.set_xticks(range(1, n + 1))
-        ax.tick_params(colors=INK_2, labelsize=8, length=0)
-        ax.set_yticks([])
-        ax.set_xlabel("agent step", color=INK_2, fontsize=9)
-        for side in ax.spines.values():
-            side.set_visible(False)
-        ax.set_title(f"{self.title}   {status}", loc="left", color=INK, fontsize=11)
+            col = self.color.get(active, INK_2) if active else INK_2
+            ax.plot(x, y, "o", ms=13, color=col, mec="white", mew=2, zorder=5)
+            ax.text(x, y + 0.05, label, ha="center", va="bottom", fontsize=8.5, color=INK, zorder=5)
 
+    def _draw(self, moving: tuple[str, float, float] | None = None, active: str | None = None,
+              status: str = "") -> None:
+        cx = self.cx
+        self._flow(moving, active)
+        self.ax.set_title(f"{self.title}   {status}", loc="left", color=INK, fontsize=11)
+        cx.clear()
         c = self.costs()
         rows = [(self.name, c["router"], PALETTE[len(self.lanes) % len(PALETTE)]),
                 (f"always {self.large} ({cost_tag(self.prices, self.large)})", c["large"], self.color[self.large]),
                 (f"always {self.small} ({cost_tag(self.prices, self.small)})", c["small"], self.color[self.small])]
-        top = max(v for _, v, _ in rows) or 1
+        top = max(v for _, v, _ in rows) or 1e-6  # scale of 1 µ$ before any cost arrives
         for i, (name, v, col) in enumerate(rows):
             cx.barh(i, v * 1e6, height=0.45, color=col)
             cx.text(0, i - 0.33, name, fontsize=8.5, color=INK, va="bottom")
@@ -178,26 +208,37 @@ class RouteRace:
             side.set_visible(False)
         saved = 100 * (1 - c["router"] / c["large"]) if c["large"] else 0
         cx.set_title(f"notional cost, µ$   saved vs always {self.large}: {saved:.0f}%", loc="left", color=INK, fontsize=9.5)
-        self.fig.tight_layout()
         self.handle.update(self.fig)
 
     def waiting(self, label: str) -> None:
-        self._draw((label, 0.15, (len(self.lanes) - 1) / 2), status=f"sending: {label} ...")
+        self.last = None  # the bar shows a tier only once this prompt reaches it
+        self._draw((label, self.QX, self.MID), status=f"sending: {label} ...")
+
+    def skip(self, label: str) -> None:
+        self.gone.add(label)
+        self._draw(status=f"{label} failed")
 
     def add(self, r: Result) -> None:
-        x1, y1 = len(self.results) + 1, self._lane_y(r.served)
-        x0, y0 = 0.15, (len(self.lanes) - 1) / 2
-        for f in range(1, self.frames):
-            t = f / self.frames
-            self._draw((r.label, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t), status=f"{r.label} -> {r.served}")
+        """Into the bar, then out along the chosen model's line."""
+        y1 = self._box_y(r.served)
+        bar_in, bar_out = self.BAR_X - self.BAR_W / 2, self.BAR_X + self.BAR_W / 2
+        half = max(1, self.frames // 2)
+        for f in range(1, half + 1):
+            self._draw((r.label, self.QX + (bar_in - self.QX) * f / half, self.MID), status=f"routing {r.label} ...")
+        self.last = r
+        for f in range(1, self.frames - half + 1):
+            t = f / (self.frames - half)
+            self._draw((r.label, bar_out + (self.BOX_X - bar_out) * t, self.MID + (y1 - self.MID) * t),
+                       active=r.served, status=f"{r.label} -> {r.served}")
+        self.gone.add(r.label)
         self.results.append(r)
-        self._draw(status=f"{len(self.results)} steps")
+        self._draw(active=r.served, status=f"{len(self.results)} of {len(self.labels)} routed")
 
 
 def run(client: Any, model: str, prices: dict, lanes: list[str], steps=AGENT_STEPS,
         title: str | None = None, animate: bool = True, max_tokens: int = 24, workers: int = 4) -> list[Result]:
     """Send every step to `model`; animate when asked, else print one line per step."""
-    race = RouteRace(lanes, prices, title or f"model={model}", name=model, frames=3) if animate else None
+    race = RouteRace(lanes, prices, title or f"model={model}", name=model, steps=steps) if animate else None
     results = []
     # A few in flight: later steps are answered while earlier ones are drawn.
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -209,6 +250,8 @@ def run(client: Any, model: str, prices: dict, lanes: list[str], steps=AGENT_STE
                 r = fut.result()
             except Exception as err:  # one failed step should not lose the whole race
                 print(f"{label}: failed ({type(err).__name__}: {str(err)[:160]}); skipped")
+                if race:
+                    race.skip(label)
                 continue
             results.append(r)
             if race:
