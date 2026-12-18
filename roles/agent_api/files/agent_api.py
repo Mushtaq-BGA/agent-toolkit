@@ -96,6 +96,7 @@ class Settings:
     queue_wait: float = 10
     max_connections: int = 512
     idle_timeout: int = 120
+    allow_delete: bool = True  # false: sandboxes only expire (no pod churn mid-session)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -129,6 +130,7 @@ class Settings:
             max_dim=_env_int("MAX_VECTOR_DIM", 4096),
             auth_cache_ttl=_env_int("AUTH_CACHE_TTL", 60),
             ready_timeout=_env_int("SANDBOX_READY_TIMEOUT", 60),
+            allow_delete=os.environ.get("ALLOW_SANDBOX_DELETE", "true").lower() not in ("0", "false", "no"),
             broker_url=os.environ.get("ROUTER_BROKER_URL", "").rstrip("/"),
             broker_token=os.environ.get("ROUTER_BROKER_TOKEN", ""),
             max_inflight=_env_int("MAX_INFLIGHT", 64),
@@ -530,6 +532,8 @@ class Sandboxes:
 
     def delete(self, ident: Identity, sid: str) -> None:
         self._owned(ident, sid)
+        if not self.s.allow_delete:
+            raise ApiError(403, "deleting sandboxes is disabled on this platform; it expires on its own")
         self.kube.delete_claim(sid)
 
     def execute(self, ident: Identity, sid: str, command: str, timeout: int | None) -> dict[str, Any]:
@@ -939,6 +943,8 @@ class Mcp:
                 text = out["stdout"] + (("\n[stderr]\n" + out["stderr"]) if out["stderr"] else "")
                 return _tool(text or f"(exit code {out['exit_code']})", out["exit_code"] != 0)
             if name == "reset_sandbox":
+                if not self.sbx.s.allow_delete:
+                    return _tool("reset is disabled on this platform; your sandbox stays until it expires", True)
                 for claim in self.sbx.kube.list_claims(ident.owner, "mcp"):
                     self.sbx.kube.delete_claim(claim["metadata"]["name"])
                 return _tool("sandbox reset")

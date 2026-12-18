@@ -544,6 +544,17 @@ class SlowSandboxTest(unittest.TestCase):
                 - datetime.now(timezone.utc)).total_seconds()
         self.assertGreater(left, 600 + BASE.ready_timeout - 5)
 
+    def test_delete_can_be_disabled(self):
+        sbx = api.Sandboxes(replace(BASE, allow_delete=False), self.kube, fetch=self.fetch, sleep=lambda _: None)
+        sid = sbx.create(ALICE)["id"]
+        with self.assertRaises(api.ApiError) as ctx:
+            sbx.delete(ALICE, sid)
+        self.assertEqual(ctx.exception.status, 403)
+        self.assertIn(sid, self.kube.claims)
+        with self.assertRaises(api.ApiError) as ctx:  # still no probing of other users' ids
+            sbx.delete(BOB, sid)
+        self.assertEqual(ctx.exception.status, 404)
+
     def test_output_over_the_cap_is_refused(self):
         sbx = api.Sandboxes(BASE, FakeKube(), fetch=self.fetch, sleep=lambda _: None)
         sid = sbx.create(ALICE)["id"]
