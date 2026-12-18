@@ -28,6 +28,8 @@ TIMEOUT = httpx.Timeout(180, connect=15)
 _KEEPALIVE = [(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)] + [
     (socket.IPPROTO_TCP, getattr(socket, name), val)
     for name, val in (("TCP_KEEPIDLE", 10), ("TCP_KEEPINTVL", 5), ("TCP_KEEPCNT", 3)) if hasattr(socket, name)]
+# Notebooks hand LangChain our keepalive clients; this stops its spurious proxy-shadowing warning.
+os.environ.setdefault("LANGCHAIN_OPENAI_TCP_KEEPALIVE", "0")
 GUARD = {"guardrails": ["content_safety"]}  # opt in to the platform's content-safety check per request
 BUSY_HINT = ("The platform is busy or a model is slow right now (everyone shares it). "
              "Wait a few seconds and run the cell again; if it keeps failing, tell the instructor.")
@@ -203,6 +205,13 @@ class Toolkit:
         # max_retries: the SDK backs off and retries 429, 5xx and timeouts by itself.
         return OpenAI(base_url=self.openai_base_url, api_key=self.api_key, max_retries=2,
                       http_client=httpx.Client(timeout=TIMEOUT, transport=self._transport()))
+
+    def http_client(self) -> httpx.Client:
+        """An httpx client with the toolkit's timeouts and keepalive, for frameworks that take one (LangChain, CrewAI)."""
+        return httpx.Client(timeout=TIMEOUT, transport=self._transport())
+
+    def async_http_client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(timeout=TIMEOUT, transport=self._transport(aio=True))
 
     def async_openai(self):
         from openai import AsyncOpenAI
