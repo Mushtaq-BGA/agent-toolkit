@@ -12,26 +12,25 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import http.client
 import json
 import logging
 import os
 import queue
 import re
 import secrets
+import select
 import shlex
 import socket
 import ssl
 import struct
 import threading
 import time
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 LOG = logging.getLogger("agent-api")
 
@@ -52,10 +51,11 @@ SA_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"
 class ApiError(Exception):
     """An error with an HTTP status that is safe to show to the caller."""
 
-    def __init__(self, status: int, message: str):
+    def __init__(self, status: int, message: str, retry_after: int | None = None):
         super().__init__(message)
         self.status = status
         self.message = message
+        self.retry_after = retry_after
 
 
 def _env_int(name: str, default: int) -> int:
@@ -92,6 +92,10 @@ class Settings:
     ready_timeout: int
     broker_url: str = ""
     broker_token: str = ""
+    max_inflight: int = 64
+    queue_wait: float = 10
+    max_connections: int = 512
+    idle_timeout: int = 120
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -127,30 +131,127 @@ class Settings:
             ready_timeout=_env_int("SANDBOX_READY_TIMEOUT", 60),
             broker_url=os.environ.get("ROUTER_BROKER_URL", "").rstrip("/"),
             broker_token=os.environ.get("ROUTER_BROKER_TOKEN", ""),
+            max_inflight=_env_int("MAX_INFLIGHT", 64),
+            queue_wait=float(os.environ.get("QUEUE_WAIT_SECONDS", "10")),
+            max_connections=_env_int("MAX_CONNECTIONS", 512),
+            idle_timeout=_env_int("IDLE_TIMEOUT", 120),
         )
 
 
 # ── HTTP helper ────────────────────────────────────────────────────────────────
 
 
+class ResponseTooLarge(Exception):
+    """A backend answered with more bytes than the caller accepts."""
+
+
+class HttpPool:
+    """Keep-alive connections per backend, so a burst skips TCP and TLS setup. Ignores proxy env."""
+
+    def __init__(self, size: int = 32, max_idle: float = 4.0):
+        # max_idle stays under uvicorn's 5 s keep-alive, so pooled sockets are rarely stale.
+        self._size, self._max_idle = size, max_idle
+        self._idle: dict[tuple[Any, ...], list[tuple[http.client.HTTPConnection, float]]] = {}
+        self._lock = threading.Lock()
+        self._default_ctx: ssl.SSLContext | None = None
+
+    @staticmethod
+    def _dropped(conn: http.client.HTTPConnection) -> bool:
+        # Readable while idle means the peer closed it (or sent junk): never reuse.
+        if conn.sock is None:
+            return True
+        try:
+            return bool(select.select([conn.sock], [], [], 0)[0])
+        except (OSError, ValueError):
+            return True
+
+    def _take(self, key: tuple[Any, ...]) -> http.client.HTTPConnection | None:
+        now = time.monotonic()
+        with self._lock:
+            conns = self._idle.get(key, [])
+            while conns:
+                conn, at = conns.pop()
+                if now - at <= self._max_idle and not self._dropped(conn):
+                    return conn
+                conn.close()
+        return None
+
+    def _give(self, key: tuple[Any, ...], conn: http.client.HTTPConnection) -> None:
+        with self._lock:
+            conns = self._idle.setdefault(key, [])
+            if len(conns) < self._size:
+                conns.append((conn, time.monotonic()))
+                return
+        conn.close()
+
+    def _new(self, scheme: str, host: str, port: int | None, timeout: float,
+             context: ssl.SSLContext | None) -> http.client.HTTPConnection:
+        if scheme == "http":
+            return http.client.HTTPConnection(host, port, timeout=timeout)
+        if context is None:
+            self._default_ctx = self._default_ctx or ssl.create_default_context()
+            context = self._default_ctx
+        return http.client.HTTPSConnection(host, port, timeout=timeout, context=context)
+
+    def close(self) -> None:
+        with self._lock:
+            conns, self._idle = [c for cs in self._idle.values() for c, _ in cs], {}
+        for conn in conns:
+            conn.close()
+
+    def request(self, method: str, url: str, headers: dict[str, str], data: bytes | None, timeout: float,
+                context: ssl.SSLContext | None, max_bytes: int) -> tuple[int, bytes]:
+        u = urlsplit(url)
+        if u.scheme not in ("http", "https") or not u.hostname:
+            raise ValueError("unsupported URL")
+        key = (u.scheme, u.netloc, id(context))
+        target = (u.path or "/") + (f"?{u.query}" if u.query else "")
+        for attempt in range(2):
+            conn = self._take(key) if attempt == 0 else None
+            reused = conn is not None
+            conn = conn or self._new(u.scheme, u.hostname, u.port, timeout, context)
+            try:
+                conn.timeout = timeout
+                if conn.sock is not None:
+                    conn.sock.settimeout(timeout)
+                conn.request(method, target, body=data, headers=headers)
+                resp = conn.getresponse()
+                raw = resp.read(max_bytes + 1)
+            except (http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError):
+                conn.close()
+                # A reused socket the server just closed; POST is never sent twice.
+                if reused and method != "POST":
+                    continue
+                raise
+            except http.client.HTTPException as err:
+                conn.close()
+                raise OSError(f"bad HTTP response: {type(err).__name__}") from None
+            except BaseException:
+                conn.close()
+                raise
+            if len(raw) > max_bytes:
+                conn.close()
+                raise ResponseTooLarge(f"response over {max_bytes} bytes")
+            if resp.will_close or not resp.isclosed():
+                conn.close()
+            else:
+                self._give(key, conn)
+            return resp.status, raw
+        raise OSError("unreachable")
+
+
+POOL = HttpPool()
+
+
 def http_json(method: str, url: str, headers: dict[str, str] | None = None, body: Any = None,
-              timeout: float = 30, context: ssl.SSLContext | None = None) -> tuple[int, Any]:
+              timeout: float = 30, context: ssl.SSLContext | None = None,
+              max_bytes: int = 8 << 20) -> tuple[int, Any]:
     """Send a JSON request; return (status, parsed body or None). Never raises on HTTP status."""
     data = None if body is None else json.dumps(body).encode()
     hdrs = {"Accept": "application/json", **(headers or {})}
     if data is not None:
         hdrs.setdefault("Content-Type", "application/json")
-    req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
-    # Cluster-internal calls only; the proxy env must never be used.
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
-                                         urllib.request.HTTPSHandler(context=context))
-    try:
-        with opener.open(req, timeout=timeout) as resp:  # nosec B310
-            raw = resp.read()
-            status = resp.status
-    except urllib.error.HTTPError as err:
-        raw = err.read()
-        status = err.code
+    status, raw = POOL.request(method, url, hdrs, data, timeout, context, max_bytes)
     try:
         return status, json.loads(raw) if raw else None
     except ValueError:
@@ -270,6 +371,9 @@ class Authenticator:
 # ── Kubernetes ─────────────────────────────────────────────────────────────────
 
 
+_TOKEN: list[Any] = ["", 0.0]
+
+
 class Kube:
     """Minimal in-cluster client for SandboxClaims."""
 
@@ -283,9 +387,12 @@ class Kube:
 
     @staticmethod
     def token() -> str:
-        # Projected tokens rotate; read on every call.
-        with open(os.path.join(SA_DIR, "token"), encoding="utf-8") as fh:
-            return fh.read().strip()
+        # Projected tokens rotate (kubelet renews well before expiry); re-read every 30 s.
+        now = time.monotonic()
+        if not _TOKEN[0] or now - _TOKEN[1] > 30:
+            with open(os.path.join(SA_DIR, "token"), encoding="utf-8") as fh:
+                _TOKEN[:] = [fh.read().strip(), now]
+        return _TOKEN[0]
 
     def _req(self, method: str, path: str, body: Any = None) -> tuple[int, Any]:
         headers = {"Authorization": f"Bearer {self.token()}"}
@@ -315,6 +422,36 @@ class Kube:
         if status not in (200, 201):
             raise RuntimeError(f"create claim: HTTP {status}")
         return resp
+
+    def _watch(self, name: str, rv: str | None, timeout: float) -> bool:
+        """Block until the claim changes (one watch event) or timeout; False if watching failed."""
+        query = {"watch": "1", "fieldSelector": f"metadata.name={name}",
+                 "timeoutSeconds": str(max(1, int(timeout)))}
+        if rv:
+            query["resourceVersion"] = rv
+        u = urlsplit(self.base)
+        conn = (http.client.HTTPSConnection(u.hostname, u.port, timeout=timeout + 5, context=self.ctx)
+                if u.scheme == "https" else http.client.HTTPConnection(u.hostname, u.port, timeout=timeout + 5))
+        try:
+            conn.request("GET", f"{self._claims()}?{urlencode(query)}",
+                         headers={"Authorization": f"Bearer {self.token()}", "Accept": "application/json"})
+            resp = conn.getresponse()
+            return resp.status == 200 and bool(resp.readline(1 << 20))
+        except (OSError, http.client.HTTPException):
+            return False
+        finally:
+            conn.close()
+
+    def wait_ready(self, name: str, timeout: float) -> dict[str, Any] | None:
+        """The claim once Ready, or its last state at timeout (None if gone). Watches, never busy-polls."""
+        deadline = time.monotonic() + timeout
+        while True:
+            claim = self.get_claim(name)
+            left = deadline - time.monotonic()
+            if claim is None or claim_sandbox(claim)[1] or left <= 0:
+                return claim
+            if not self._watch(name, claim.get("metadata", {}).get("resourceVersion"), min(left, 60)):
+                time.sleep(min(1.0, max(left, 0)))  # no watch (RBAC, API hiccup): slow poll
 
     def delete_claim(self, name: str) -> None:
         status, _ = self._req("DELETE", f"{self._claims()}/{name}",
@@ -362,7 +499,7 @@ class Sandboxes:
             raise ApiError(429, f"sandbox limit reached ({self.s.max_sandboxes}); delete one first")
         name = f"u-{ident.owner[:10]}-{secrets.token_hex(4)}"
         shutdown = (datetime.now(timezone.utc) + timedelta(seconds=ttl)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        self.kube.create_claim({
+        body = {
             "apiVersion": Kube.GROUP, "kind": "SandboxClaim",
             "metadata": {"name": name, "namespace": self.s.sandbox_namespace,
                          "labels": {OWNER_LABEL: ident.owner, PURPOSE_LABEL: purpose,
@@ -370,24 +507,25 @@ class Sandboxes:
                          "annotations": {USER_ANNOTATION: ident.user}},
             "spec": {"warmPoolRef": {"name": self.s.warmpool},
                      "lifecycle": {"shutdownTime": shutdown, "shutdownPolicy": "Delete"}},
-        })
-        deadline = time.monotonic() + self.s.ready_timeout
-        while time.monotonic() < deadline:
-            claim = self.kube.get_claim(name)
-            if claim and claim_sandbox(claim)[1]:
-                return self._view(claim)
-            self._sleep(0.2)
-        raise ApiError(504, f"sandbox {name} not ready yet; retry exec shortly")
+        }
+        claim = self.kube.create_claim(body)
+        if not claim_sandbox(claim)[1]:
+            claim = self.kube.wait_ready(name, self.s.ready_timeout) or claim
+        # Not ready in time: the claim stays (it counts and expires); exec waits for it.
+        return self._view(claim)
 
-    def _owned(self, ident: Identity, sid: str) -> dict[str, Any]:
-        if not SANDBOX_ID_RE.match(sid):
-            raise ApiError(404, "sandbox not found")
-        claim = self.kube.get_claim(sid)
+    @staticmethod
+    def _check_owner(ident: Identity, claim: dict[str, Any] | None) -> dict[str, Any]:
         owner = (claim or {}).get("metadata", {}).get("labels", {}).get(OWNER_LABEL, "")
         # Same answer for "absent" and "not yours", so ids cannot be probed.
         if not claim or not hmac.compare_digest(owner, ident.owner):
             raise ApiError(404, "sandbox not found")
         return claim
+
+    def _owned(self, ident: Identity, sid: str) -> dict[str, Any]:
+        if not SANDBOX_ID_RE.match(sid):
+            raise ApiError(404, "sandbox not found")
+        return self._check_owner(ident, self.kube.get_claim(sid))
 
     def delete(self, ident: Identity, sid: str) -> None:
         self._owned(ident, sid)
@@ -395,19 +533,25 @@ class Sandboxes:
 
     def execute(self, ident: Identity, sid: str, command: str, timeout: int | None) -> dict[str, Any]:
         claim = self._owned(ident, sid)
-        sandbox, _ = claim_sandbox(claim)
-        if not sandbox:
-            raise ApiError(409, "sandbox is still starting")
+        if not claim_sandbox(claim)[1]:
+            claim = self._check_owner(ident, self.kube.wait_ready(sid, self.s.ready_timeout))
+        sandbox, ready = claim_sandbox(claim)
+        if not sandbox or not ready:
+            raise ApiError(409, "sandbox is still starting; retry shortly", retry_after=5)
         timeout = min(int(timeout or 60), self.s.max_exec_timeout)
         headers = {"Authorization": f"Bearer {Kube.token()}", "X-Sandbox-ID": sandbox,
                    "X-Sandbox-Namespace": self.s.sandbox_namespace, "X-Sandbox-Port": "8888"}
         body = {"command": command, "timeout_seconds": timeout}
         status, resp = 0, None
+        cap = self.s.max_output
         # A freshly started (cold) sandbox can refuse the first connection.
         for attempt in range(5):
             try:
+                # Bound what is read: stdout + stderr at the cap, plus JSON escaping.
                 status, resp = self._fetch("POST", f"{self.s.router_url}/execute", headers, body,
-                                           timeout=timeout + 15)
+                                           timeout=timeout + 15, max_bytes=3 * cap + 65536)
+            except ResponseTooLarge:
+                raise ApiError(502, f"sandbox output is over {cap} bytes; write large results to a file") from None
             except OSError:
                 status = 503
             if status not in (502, 503, 504):
@@ -415,7 +559,6 @@ class Sandboxes:
             self._sleep(0.5 * (attempt + 1))
         if status != 200 or not isinstance(resp, dict):
             raise ApiError(502, f"sandbox did not answer (HTTP {status})")
-        cap = self.s.max_output
         return {"stdout": str(resp.get("stdout", ""))[:cap], "stderr": str(resp.get("stderr", ""))[:cap],
                 "exit_code": resp.get("exit_code")}
 
@@ -423,8 +566,10 @@ class Sandboxes:
         """Sandbox for MCP run_code: the user's MCP or ready API sandbox, else a new one."""
         claims = self.kube.list_claims(ident.owner)
         ready = [c for c in claims if claim_sandbox(c)[1]]
-        # One sandbox per user keeps the warm pool large enough for everyone.
-        for pick in ([c for c in ready if c["metadata"]["labels"].get(PURPOSE_LABEL) == "mcp"], ready):
+        mcp = [c for c in claims if c["metadata"]["labels"].get(PURPOSE_LABEL) == "mcp"]
+        # One sandbox per user keeps the warm pool large enough for everyone; a starting
+        # MCP sandbox is reused too (exec waits for it) rather than claiming another.
+        for pick in ([c for c in ready if c in mcp], ready, mcp):
             if pick:
                 return pick[0]["metadata"]["name"]
         return self.create(ident, purpose="mcp")["id"]
@@ -487,7 +632,7 @@ class _Reader:
 
 
 class Redis:
-    def __init__(self, host: str, port: int, password: str, size: int = 8):
+    def __init__(self, host: str, port: int, password: str, size: int = 32):
         self.host, self.port, self.password = host, port, password
         self.pool: queue.LifoQueue = queue.LifoQueue(maxsize=size)
 
@@ -500,27 +645,45 @@ class Redis:
         return sock, reader
 
     def call(self, *args: Any) -> Any:
+        return self.pipeline(args)[0]
+
+    def pipeline(self, *cmds: tuple[Any, ...]) -> list[Any]:
+        """Run commands in one round trip; a command error is raised after every reply is read."""
+        if not cmds:
+            return []
         try:
             conn = self.pool.get_nowait()
         except queue.Empty:
             conn = self._connect()
+        replies: list[Any] = []
+        error: RedisError | None = None
         try:
-            conn[0].sendall(resp_encode(*args))
-            reply = conn[1].read()
+            conn[0].sendall(b"".join(resp_encode(*c) for c in cmds))
+            for _ in cmds:
+                try:
+                    replies.append(conn[1].read())
+                except RedisError as err:
+                    replies.append(None)
+                    error = error or err
         except (OSError, ConnectionError):
             conn[0].close()
             raise
-        except RedisError:
-            self._release(conn)
-            raise
         self._release(conn)
-        return reply
+        if error:
+            raise error
+        return replies
 
     def _release(self, conn: tuple[socket.socket, _Reader]) -> None:
         try:
             self.pool.put_nowait(conn)
         except queue.Full:
             conn[0].close()
+
+
+def _missing_index(err: RedisError) -> bool:
+    # Wording differs across RediSearch / Redis 8 releases.
+    msg = str(err).lower()
+    return any(m in msg for m in ("unknown index", "no such index", "index not found"))
 
 
 def _text(value: Any) -> Any:
@@ -543,22 +706,24 @@ class Memory:
             raise ApiError(400, "invalid key")
         if not isinstance(value, str) or len(value.encode()) > self.s.max_value:
             raise ApiError(400, f"value must be a string up to {self.s.max_value} bytes")
+        if ttl is not None and (not isinstance(ttl, int) or isinstance(ttl, bool) or ttl < 1):
+            raise ApiError(400, "ttl_seconds must be a positive integer")
         base = self._base(ident)
         index = f"{base}:kvidx"
-        if not self.r.call("SISMEMBER", index, key) and self.r.call("SCARD", index) >= self.s.max_kv_keys:
+        member, count = self.r.pipeline(("SISMEMBER", index, key), ("SCARD", index))
+        if not member and count >= self.s.max_kv_keys:
             # Expired keys leave stale index entries; drop them before refusing.
-            for member in self.r.call("SMEMBERS", index) or []:
-                if not self.r.call("EXISTS", f"{base}:kv:{_text(member)}"):
-                    self.r.call("SREM", index, _text(member))
+            stale = self._missing(base, [_text(m) for m in self.r.call("SMEMBERS", index) or []])
+            if stale:
+                self.r.call("SREM", index, *stale)
             if self.r.call("SCARD", index) >= self.s.max_kv_keys:
                 raise ApiError(429, f"key limit reached ({self.s.max_kv_keys})")
-        args: list[Any] = ["SET", f"{base}:kv:{key}", value]
-        if ttl is not None:
-            if not isinstance(ttl, int) or ttl < 1:
-                raise ApiError(400, "ttl_seconds must be a positive integer")
-            args += ["EX", ttl]
-        self.r.call(*args)
-        self.r.call("SADD", index, key)
+        args: list[Any] = ["SET", f"{base}:kv:{key}", value] + (["EX", ttl] if ttl is not None else [])
+        self.r.pipeline(tuple(args), ("SADD", index, key))
+
+    def _missing(self, base: str, keys: list[str]) -> list[str]:
+        found = self.r.pipeline(*[("EXISTS", f"{base}:kv:{k}") for k in keys])
+        return [k for k, hit in zip(keys, found, strict=True) if not hit]
 
     def kv_get(self, ident: Identity, key: str) -> str:
         if not KV_KEY_RE.match(key):
@@ -572,13 +737,13 @@ class Memory:
         if not KV_KEY_RE.match(key):
             raise ApiError(400, "invalid key")
         base = self._base(ident)
-        self.r.call("DEL", f"{base}:kv:{key}")
-        self.r.call("SREM", f"{base}:kvidx", key)
+        self.r.pipeline(("DEL", f"{base}:kv:{key}"), ("SREM", f"{base}:kvidx", key))
 
     def kv_list(self, ident: Identity) -> list[str]:
         base = self._base(ident)
         keys = [_text(k) for k in self.r.call("SMEMBERS", f"{base}:kvidx") or []]
-        return sorted(k for k in keys if self.r.call("EXISTS", f"{base}:kv:{k}"))
+        missing = set(self._missing(base, keys))
+        return sorted(k for k in keys if k not in missing)
 
     # Vector collections are RediSearch indexes scoped by the tenant prefix.
     def _index(self, ident: Identity, coll: str) -> tuple[str, str]:
@@ -597,23 +762,27 @@ class Memory:
         try:
             raw = self.r.call("FT.INFO", index)
         except RedisError as err:
-            msg = str(err).lower()
-            # Wording differs across RediSearch / Redis 8 releases.
-            if any(m in msg for m in ("unknown index", "no such index", "index not found")):
+            if _missing_index(err):
                 return None
             raise
         return {_text(raw[i]): raw[i + 1] for i in range(0, len(raw) - 1, 2)}
 
     def vec_upsert(self, ident: Identity, coll: str, doc: dict[str, Any]) -> None:
+        self.vec_upsert_many(ident, coll, [doc])
+
+    def vec_upsert_many(self, ident: Identity, coll: str, docs: list[dict[str, Any]]) -> None:
+        """Validate every document first, then write them in one round trip."""
         index, prefix = self._index(ident, coll)
-        doc_id = doc.get("id")
-        if not isinstance(doc_id, str) or not DOC_ID_RE.match(doc_id):
-            raise ApiError(400, "id must be a short string")
-        text = doc.get("text", "")
-        meta = json.dumps(doc.get("metadata") or {})
-        if not isinstance(text, str) or len(text.encode()) + len(meta) > self.s.max_value:
-            raise ApiError(400, f"text plus metadata must be under {self.s.max_value} bytes")
-        vec = self._vector(doc.get("embedding"))
+        rows = []
+        for doc in docs:
+            doc_id = doc.get("id")
+            if not isinstance(doc_id, str) or not DOC_ID_RE.match(doc_id):
+                raise ApiError(400, "id must be a short string")
+            text = doc.get("text", "")
+            meta = json.dumps(doc.get("metadata") or {})
+            if not isinstance(text, str) or len(text.encode()) + len(meta) > self.s.max_value:
+                raise ApiError(400, f"text plus metadata must be under {self.s.max_value} bytes")
+            rows.append((f"{prefix}{doc_id}", text, meta, self._vector(doc.get("embedding"))))
         info = self._info(index)
         if info is None:
             existing = self.r.call("SCARD", f"{self._base(ident)}:collections")
@@ -621,23 +790,30 @@ class Memory:
                 raise ApiError(429, f"collection limit reached ({self.s.max_collections})")
             self.r.call("FT.CREATE", index, "ON", "HASH", "PREFIX", "1", prefix, "SCHEMA",
                         "text", "TEXT", "embedding", "VECTOR", "HNSW", "6", "TYPE", "FLOAT32",
-                        "DIM", len(vec) // 4, "DISTANCE_METRIC", "COSINE")
+                        "DIM", len(rows[0][3]) // 4, "DISTANCE_METRIC", "COSINE")
             self.r.call("SADD", f"{self._base(ident)}:collections", coll)
-        elif int(_text(info.get("num_docs", 0)) or 0) >= self.s.max_docs:
+            count = 0
+        else:
+            count = int(_text(info.get("num_docs", 0)) or 0)
+        new = len({r[0] for r in rows}) if info is None else sum(
+            1 for hit in self.r.pipeline(*[("EXISTS", k) for k in {r[0] for r in rows}]) if not hit)
+        if new and count + new > self.s.max_docs:
             raise ApiError(429, f"document limit reached ({self.s.max_docs})")
-        self.r.call("HSET", f"{prefix}{doc_id}", "text", text, "metadata", meta, "embedding", vec)
+        self.r.pipeline(*[("HSET", key, "text", text, "metadata", meta, "embedding", vec)
+                          for key, text, meta, vec in rows])
 
     def vec_search(self, ident: Identity, coll: str, emb: Any, k: Any) -> list[dict[str, Any]]:
         index, prefix = self._index(ident, coll)
         if not isinstance(k, int) or not 1 <= k <= 50:
             raise ApiError(400, "k must be an integer between 1 and 50")
-        if self._info(index) is None:
-            raise ApiError(404, "collection not found")
+        vec = self._vector(emb)
         try:
             raw = self.r.call("FT.SEARCH", index, f"*=>[KNN {k} @embedding $vec AS score]",
-                              "PARAMS", "2", "vec", self._vector(emb), "SORTBY", "score",
+                              "PARAMS", "2", "vec", vec, "SORTBY", "score",
                               "RETURN", "3", "text", "metadata", "score", "DIALECT", "2")
         except RedisError as err:
+            if _missing_index(err):
+                raise ApiError(404, "collection not found") from None
             raise ApiError(400, f"search failed: {err}") from None
         hits = []
         for i in range(1, len(raw) - 1, 2):
@@ -698,6 +874,8 @@ class Routers:
         # Broker errors are written for users; anything else (auth, 5xx) stays generic.
         if status in (400, 404, 409) and isinstance(resp, dict) and isinstance(resp.get("error"), str):
             raise ApiError(status, resp["error"][:300])
+        if status == 503:
+            raise ApiError(503, "router service is busy; retry shortly", retry_after=5)
         LOG.warning("router broker answered HTTP %s", status)
         raise ApiError(502, "router service failed")
 
@@ -796,6 +974,8 @@ class App:
         self.sbx = sandboxes
         self.mem = memory
         self.mcp = Mcp(sandboxes, memory)
+        # Bounds concurrent work; /healthz never waits on it.
+        self.gate = threading.BoundedSemaphore(settings.max_inflight)
 
     def route(self, method: str, path: str, query: dict[str, list[str]], ident: Identity,
               body: Any) -> tuple[int, Any]:
@@ -830,7 +1010,8 @@ class App:
         if not rest and method == "GET":
             return 200, {"sandboxes": self.sbx.list(ident)}
         if not rest and method == "POST":
-            return 201, self.sbx.create(ident, (body or {}).get("ttl_seconds"))
+            view = self.sbx.create(ident, (body or {}).get("ttl_seconds"))
+            return (201 if view["ready"] else 202), view
         if len(rest) == 1 and method == "DELETE":
             self.sbx.delete(ident, rest[0])
             return 204, None
@@ -864,10 +1045,9 @@ class App:
             docs = (body or {}).get("documents")
             if not isinstance(docs, list) or not 1 <= len(docs) <= 100:
                 raise ApiError(400, "documents must be a list of 1..100 items")
-            for doc in docs:
-                if not isinstance(doc, dict):
-                    raise ApiError(400, "each document must be an object")
-                self.mem.vec_upsert(ident, rest[0], doc)
+            if not all(isinstance(doc, dict) for doc in docs):
+                raise ApiError(400, "each document must be an object")
+            self.mem.vec_upsert_many(ident, rest[0], docs)
             return 200, {"upserted": len(docs)}
         if len(rest) == 2 and rest[1] == "search" and method == "POST":
             body = body or {}
@@ -875,35 +1055,82 @@ class App:
         raise ApiError(404, "not found")
 
 
+BUSY = json.dumps({"error": "server busy; retry shortly"}).encode()
+BUSY_REPLY = (b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nRetry-After: 2\r\n"
+              b"Connection: close\r\nContent-Length: %d\r\n\r\n%s" % (len(BUSY), BUSY))
+
+
+class Server(ThreadingHTTPServer):
+    """One thread per connection, capped: past the cap a connection gets an instant 503."""
+
+    daemon_threads = True
+    request_queue_size = 256
+
+    def __init__(self, addr: tuple[str, int], handler: Any, max_connections: int):
+        self._slots = threading.BoundedSemaphore(max_connections)
+        super().__init__(addr, handler)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self._slots.acquire(blocking=False):
+            try:
+                request.settimeout(1)
+                request.sendall(BUSY_REPLY)
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+
 def make_handler(app: App):
     class Handler(BaseHTTPRequestHandler):
         server_version = "agent-api"
         sys_version = ""
         protocol_version = "HTTP/1.1"
+        timeout = app.s.idle_timeout  # idle keep-alive connections give their thread back
 
         def log_message(self, fmt: str, *args: Any) -> None:  # silence default access log
             return
 
-        def _send(self, status: int, payload: Any) -> None:
+        def _send(self, status: int, payload: Any, retry_after: int | None = None) -> None:
             data = b"" if payload is None else json.dumps(payload).encode()
-            self.send_response(status)
-            if payload is not None:
-                self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            if data:
-                self.wfile.write(data)
+            try:
+                self.send_response(status)
+                if payload is not None:
+                    self.send_header("Content-Type", "application/json")
+                if retry_after:
+                    self.send_header("Retry-After", str(retry_after))
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                if data:
+                    self.wfile.write(data)
+            except OSError:
+                self.close_connection = True  # the caller went away
 
         def _handle(self, method: str) -> None:
             start = time.monotonic()
             url = urlsplit(self.path)
             user, status = "-", 500
+            if url.path == "/healthz" and method == "GET":
+                self._send(200, {"status": "ok"})
+                return
+            if not app.gate.acquire(timeout=app.s.queue_wait):
+                self.close_connection = True
+                self._send(503, {"error": "server busy; retry shortly"}, retry_after=2)
+                LOG.warning(json.dumps({"method": method, "path": url.path, "status": 503, "busy": True}))
+                return
             try:
-                if url.path == "/healthz" and method == "GET":
-                    status = 200
-                    self._send(200, {"status": "ok"})
-                    return
                 ident = app.auth.authenticate(self.headers.get("Authorization"))
                 user = ident.user
                 body = self._body()
@@ -911,19 +1138,24 @@ def make_handler(app: App):
                 self._send(status, payload)
             except ApiError as err:
                 status = err.status
-                self._send(status, {"error": err.message})
+                self._send(status, {"error": err.message}, err.retry_after)
             except Exception:  # noqa: BLE001 - never leak internals to the caller
                 LOG.exception("request failed")
                 status = 500
                 self._send(500, {"error": "internal error"})
             finally:
-                if url.path != "/healthz":
-                    LOG.info(json.dumps({"user": user, "method": method, "path": url.path, "status": status,
-                                         "ms": round((time.monotonic() - start) * 1000)}))
+                app.gate.release()
+                LOG.info(json.dumps({"user": user, "method": method, "path": url.path, "status": status,
+                                     "ms": round((time.monotonic() - start) * 1000)}))
 
         def _body(self) -> Any:
-            length = int(self.headers.get("Content-Length") or 0)
-            if length > app.s.max_body:
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                raise ApiError(400, "bad Content-Length") from None
+            # Negative would read to EOF, unbounded.
+            if length < 0 or length > app.s.max_body:
+                self.close_connection = True
                 raise ApiError(413, "request body too large")
             if length == 0:
                 return None
@@ -950,12 +1182,13 @@ def make_handler(app: App):
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    # One thread per connection: keep stacks small (the default reserves 8 MiB each).
+    threading.stack_size(_env_int("THREAD_STACK_BYTES", 1 << 20))
     settings = Settings.from_env()
     kube = Kube(settings.sandbox_namespace)
     app = App(settings, Authenticator(settings), Sandboxes(settings, kube),
               Memory(settings, Redis(settings.redis_host, settings.redis_port, settings.redis_password)))
-    server = ThreadingHTTPServer(("0.0.0.0", _env_int("PORT", 8080)), make_handler(app))  # nosec B104
-    server.daemon_threads = True
+    server = Server(("0.0.0.0", _env_int("PORT", 8080)), make_handler(app), settings.max_connections)  # nosec B104
     LOG.info("agent-api listening (auth %s)", settings.auth_mode)
     server.serve_forever()
 

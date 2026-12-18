@@ -41,7 +41,7 @@ class Fetch:
         self.answers = list(answers)
         self.calls = []
 
-    def __call__(self, method, url, headers=None, body=None, timeout=30, context=None):
+    def __call__(self, method, url, headers=None, body=None, timeout=30, context=None, max_bytes=None):
         self.calls.append((method, url, headers, body))
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
@@ -169,6 +169,10 @@ class FakeKube:
     def delete_claim(self, name):
         self.claims.pop(name, None)
 
+    def wait_ready(self, name, timeout):
+        self.waits = getattr(self, "waits", 0) + 1
+        return self.claims.get(name)
+
 
 ALICE, BOB = api.Identity("alice"), api.Identity("bob")
 
@@ -280,6 +284,9 @@ class FakeRedis:
         self.data, self.sets, self.indexes, self.prefixes = {}, {}, {}, {}
         self.missing_msg = "Unknown index name"
 
+    def pipeline(self, *cmds):
+        return [self.call(*c) for c in cmds]
+
     def call(self, *args):
         self.calls.append(args)
         cmd = args[0]
@@ -296,7 +303,8 @@ class FakeRedis:
             self.sets.setdefault(args[1], set()).add(args[2])
             return 1
         if cmd == "SREM":
-            self.sets.get(args[1], set()).discard(args[2])
+            for member in args[2:]:
+                self.sets.get(args[1], set()).discard(member)
             return 1
         if cmd == "SISMEMBER":
             return int(args[2] in self.sets.get(args[1], set()))
@@ -320,6 +328,8 @@ class FakeRedis:
             self.indexes.pop(args[1], None)
             return "OK"
         if cmd == "FT.SEARCH":
+            if args[1] not in self.indexes:
+                raise api.RedisError(self.missing_msg)
             return [1, f"{self.prefixes[args[1]]}d1".encode(),
                     [b"text", b"hello", b"metadata", b"{}", b"score", b"0.1"]]
         raise AssertionError(f"unexpected {args}")
@@ -474,6 +484,285 @@ class RoutersRouteTest(unittest.TestCase):
             with self.subTest(answer=answer), self.assertRaises(api.ApiError) as ctx:
                 self.app(answer).route("POST", "/v1/routers", {}, ALICE, self.CONF)
             self.assertEqual((ctx.exception.status, ctx.exception.message), (status, msg))
+
+
+class SlowSandboxTest(unittest.TestCase):
+    """A claim that is not Ready in time: 202, then exec waits for it."""
+
+    def setUp(self):
+        self.kube = FakeKube()
+        self.kube.create_claim = self._pending
+        self.fetch = Fetch()
+        self.sbx = api.Sandboxes(BASE, self.kube, fetch=self.fetch, sleep=lambda _: None)
+        api.Kube.token = staticmethod(lambda: "sa-token")
+
+    def _pending(self, body):
+        body["status"] = {}
+        self.kube.claims[body["metadata"]["name"]] = body
+        return body
+
+    def test_create_answers_202_and_exec_waits(self):
+        app = api.App(BASE, None, self.sbx, None)
+        status, view = app.route("POST", "/v1/sandboxes", {}, ALICE, {})
+        self.assertEqual((status, view["ready"]), (202, False))
+        self.assertIn(view["id"], self.kube.claims)
+        with self.assertRaises(api.ApiError) as ctx:
+            self.sbx.execute(ALICE, view["id"], "id", None)
+        self.assertEqual((ctx.exception.status, ctx.exception.retry_after), (409, 5))
+        self.assertEqual(self.fetch.calls, [])
+        self.kube.claims[view["id"]]["status"] = {"sandbox": {"name": "cold-1"},
+                                                   "conditions": [{"type": "Ready", "status": "True"}]}
+        self.fetch.answers = [(200, {"stdout": "ok", "stderr": "", "exit_code": 0})]
+        self.assertEqual(self.sbx.execute(ALICE, view["id"], "id", None)["stdout"], "ok")
+        self.assertEqual(self.fetch.calls[0][2]["X-Sandbox-ID"], "cold-1")
+
+    def test_session_reuses_a_starting_mcp_sandbox(self):
+        sid = self.sbx.session(ALICE)
+        self.assertEqual(self.sbx.session(ALICE), sid)
+        self.assertEqual(len(self.kube.claims), 1)
+
+    def test_wait_never_hands_over_someone_elses_claim(self):
+        sid = self.sbx.create(ALICE)["id"]
+        self.kube.wait_ready = lambda name, timeout: dict(self.kube.claims[name], metadata={
+            "name": name, "labels": {api.OWNER_LABEL: BOB.owner}})
+        with self.assertRaises(api.ApiError) as ctx:
+            self.sbx.execute(ALICE, sid, "id", None)
+        self.assertEqual(ctx.exception.status, 404)
+
+    def test_output_over_the_cap_is_refused(self):
+        sbx = api.Sandboxes(BASE, FakeKube(), fetch=self.fetch, sleep=lambda _: None)
+        sid = sbx.create(ALICE)["id"]
+        self.fetch.answers = [api.ResponseTooLarge("big")]
+        with self.assertRaises(api.ApiError) as ctx:
+            sbx.execute(ALICE, sid, "yes", None)
+        self.assertEqual(ctx.exception.status, 502)
+        self.assertEqual(len(self.fetch.calls), 1)  # not retried
+
+
+class WaitReadyTest(unittest.TestCase):
+    def kube(self, states, watch_ok=True):
+        k = api.Kube("sbx", host="https://k8s")
+        seq = iter(states)
+        k.get_claim = lambda name: next(seq)
+        self.watches = []
+        k._watch = lambda name, rv, timeout: self.watches.append(rv) or watch_ok
+        return k
+
+    @staticmethod
+    def claim(rv, ready):
+        return {"metadata": {"name": "c", "resourceVersion": rv},
+                "status": {"conditions": [{"type": "Ready", "status": "True" if ready else "False"}]}}
+
+    def test_watches_from_the_last_version(self):
+        k = self.kube([self.claim("1", False), self.claim("2", False), self.claim("3", True)])
+        self.assertEqual(k.wait_ready("c", 30)["metadata"]["resourceVersion"], "3")
+        self.assertEqual(self.watches, ["1", "2"])
+
+    def test_gone_and_timeout(self):
+        self.assertIsNone(self.kube([None]).wait_ready("c", 30))
+        last = self.kube([self.claim("1", False)] * 3).wait_ready("c", 0)
+        self.assertEqual(last["metadata"]["resourceVersion"], "1")
+
+    def test_falls_back_to_slow_polling(self):
+        k = self.kube([self.claim("1", False), self.claim("1", True)], watch_ok=False)
+        slept = []
+        orig, api.time.sleep = api.time.sleep, slept.append
+        try:
+            self.assertTrue(api.claim_sandbox(k.wait_ready("c", 30))[1])
+        finally:
+            api.time.sleep = orig
+        self.assertEqual(len(slept), 1)
+        self.assertLessEqual(slept[0], 1.0)
+
+
+class _Backend:
+    """Local HTTP server that counts TCP connections."""
+
+    def __init__(self, body=b'{"ok": true}', close_after=None):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import threading
+        outer = self
+        self.conns, self.requests = 0, 0
+
+        class H(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def setup(self):
+                super().setup()
+                outer.conns += 1
+
+            def log_message(self, *a):
+                return
+
+            def _reply(self):
+                outer.requests += 1
+                n = int(self.headers.get("Content-Length") or 0)
+                if n:
+                    self.rfile.read(n)
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                if close_after and outer.requests >= close_after:
+                    self.close_connection = True
+
+            do_GET = do_POST = _reply
+
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.srv.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+class HttpPoolTest(unittest.TestCase):
+    def test_reuses_connections(self):
+        b = _Backend()
+        pool = api.HttpPool()
+        try:
+            for _ in range(5):
+                self.assertEqual(pool.request("GET", b.url + "/x?a=1", {}, None, 5, None, 1024), (200, b'{"ok": true}'))
+            self.assertEqual(b.conns, 1)
+        finally:
+            pool.close()
+            b.close()
+
+    def test_closed_socket_is_not_reused(self):
+        b = _Backend(close_after=1)
+        pool = api.HttpPool()
+        try:
+            pool.request("POST", b.url, {}, b"{}", 5, None, 1024)
+            self.assertEqual(pool.request("POST", b.url, {}, b"{}", 5, None, 1024)[0], 200)
+            self.assertEqual((b.conns, b.requests), (2, 2))
+        finally:
+            pool.close()
+            b.close()
+
+    def test_size_cap(self):
+        b = _Backend(body=b"x" * 2000)
+        try:
+            with self.assertRaises(api.ResponseTooLarge):
+                api.HttpPool().request("GET", b.url, {}, None, 5, None, 1000)
+        finally:
+            b.close()
+
+    def test_rejects_other_schemes(self):
+        with self.assertRaises(ValueError):
+            api.HttpPool().request("GET", "file:///etc/passwd", {}, None, 5, None, 10)
+
+
+class RedisPipelineTest(unittest.TestCase):
+    def test_one_round_trip_and_errors_keep_the_connection_in_sync(self):
+        a, b = socket.socketpair()
+        r = api.Redis("h", 1, "")
+        r._connect = lambda: (a, api._Reader(a))
+        b.sendall(b":1\r\n-ERR wrong\r\n$1\r\nv\r\n+OK\r\n")
+        with self.assertRaises(api.RedisError):
+            r.pipeline(("EXISTS", "k"), ("BAD",), ("GET", "k"))
+        self.assertEqual(r.call("PING"), "OK")  # same pooled connection, next reply
+        sent = b.recv(4096)
+        self.assertEqual(sent.count(b"*"), 4)
+        a.close()
+        b.close()
+
+
+class MemoryBatchTest(unittest.TestCase):
+    def setUp(self):
+        self.r = FakeRedis()
+        self.mem = api.Memory(BASE, self.r)
+
+    def test_batch_validates_all_before_writing(self):
+        docs = [{"id": "a", "embedding": [1.0]}, {"id": "bad id", "embedding": [1.0]}]
+        with self.assertRaises(api.ApiError):
+            self.mem.vec_upsert_many(ALICE, "docs", docs)
+        self.assertFalse([c for c in self.r.calls if c[0] in ("HSET", "FT.CREATE")])
+
+    def test_batch_doc_quota(self):
+        self.mem.vec_upsert_many(ALICE, "docs", [{"id": "a", "embedding": [1.0]}, {"id": "b", "embedding": [1.0]}])
+        with self.assertRaises(api.ApiError) as ctx:
+            self.mem.vec_upsert_many(ALICE, "docs", [{"id": "c", "embedding": [1.0]}])
+        self.assertEqual(ctx.exception.status, 429)
+
+    def test_kv_list_filters_expired(self):
+        self.mem.kv_put(ALICE, "a", "1", 5)
+        self.mem.kv_put(ALICE, "b", "1", None)
+        del self.r.data[f"u:{ALICE.owner}:kv:a"]
+        self.assertEqual(self.mem.kv_list(ALICE), ["b"])
+        with self.assertRaises(api.ApiError):
+            self.mem.kv_put(ALICE, "c", "1", True)
+
+
+class ServerTest(unittest.TestCase):
+    """Real sockets: /healthz bypasses the gate, saturation answers 503 fast."""
+
+    class Auth:
+        def authenticate(self, header):
+            if header != "Bearer good":
+                raise api.ApiError(401, "invalid credential")
+            return ALICE
+
+    def start(self, **over):
+        import threading
+        s = replace(BASE, queue_wait=0.05, **over)
+        app = api.App(s, self.Auth(), None, None)
+        srv = api.Server(("127.0.0.1", 0), api.make_handler(app), s.max_connections)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return app, srv.server_address[1]
+
+    @staticmethod
+    def get(port, path, headers=None, method="GET", body=None):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            c.request(method, path, body=body, headers=headers or {})
+            r = c.getresponse()
+            return r.status, r.getheader("Retry-After"), r.read()
+        finally:
+            c.close()
+
+    def test_gate_and_health(self):
+        app, port = self.start(max_inflight=1)
+        self.assertEqual(self.get(port, "/v1/whoami", {"Authorization": "Bearer good"})[0], 200)
+        self.assertEqual(self.get(port, "/v1/whoami")[0], 401)
+        app.gate.acquire()
+        try:
+            self.assertEqual(self.get(port, "/healthz")[0], 200)
+            status, retry, _ = self.get(port, "/v1/whoami", {"Authorization": "Bearer good"})
+            self.assertEqual((status, retry), (503, "2"))
+        finally:
+            app.gate.release()
+        self.assertEqual(self.get(port, "/v1/whoami", {"Authorization": "Bearer good"})[0], 200)
+
+    def test_bad_lengths(self):
+        _, port = self.start()
+        auth = {"Authorization": "Bearer good"}
+        self.assertEqual(self.get(port, "/v1/whoami", dict(auth, **{"Content-Length": "-1"}))[0], 413)
+        self.assertEqual(self.get(port, "/v1/whoami", dict(auth, **{"Content-Length": "x"}))[0], 400)
+
+    def test_connection_cap(self):
+        _, port = self.start(max_connections=1)
+        held = socket.create_connection(("127.0.0.1", port))
+        try:
+            import time
+            time.sleep(0.1)
+            status, retry, _ = self.get(port, "/healthz")
+            self.assertEqual((status, retry), (503, "2"))
+        finally:
+            held.close()
+
+
+class RouterBusyTest(unittest.TestCase):
+    def test_broker_busy_is_retryable(self):
+        s = replace(BASE, broker_url="http://broker:8080", broker_token="tok")
+        r = api.Routers(s, fetch=Fetch((503, {"error": "busy"})))
+        with self.assertRaises(api.ApiError) as ctx:
+            r.call("GET", ALICE)
+        self.assertEqual((ctx.exception.status, ctx.exception.retry_after), (503, 5))
 
 
 if __name__ == "__main__":

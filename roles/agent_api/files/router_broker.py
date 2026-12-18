@@ -20,9 +20,10 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 from urllib.parse import quote, unquote, urlsplit
 
 LOG = logging.getLogger("router-broker")
@@ -40,10 +41,11 @@ TARGET_MODES = (None, "", "chat", "completion", "responses")
 class ApiError(Exception):
     """An error with an HTTP status that is safe to show to the caller."""
 
-    def __init__(self, status: int, message: str):
+    def __init__(self, status: int, message: str, retry_after: int | None = None):
         super().__init__(message)
         self.status = status
         self.message = message
+        self.retry_after = retry_after
 
 
 @dataclass(frozen=True)
@@ -56,6 +58,12 @@ class Settings:
     timeout: float = 15
     settle_timeout: float = 20
     settle_reads: int = 6
+    cache_age: float = 1.0      # plain reads may reuse a model list this old
+    read_gap: float = 0.25      # at most one /model/info read per gap, however many callers
+    lock_wait: float = 20       # wait + LiteLLM call + settle stay under agent-api's 60 s timeout
+    max_inflight: int = 64
+    queue_wait: float = 10
+    max_connections: int = 256
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -66,8 +74,14 @@ class Settings:
         return cls(litellm_url=os.environ.get("LITELLM_URL", "http://litellm:4000").rstrip("/"),
                    master_key=key, broker_token=os.environ.get("BROKER_TOKEN", ""),
                    excluded_models=frozenset(excluded),
-                   max_body=int(os.environ.get("MAX_BODY_BYTES", 4096)),
-                   timeout=float(os.environ.get("LITELLM_TIMEOUT", 15)))
+                   max_body=int(os.environ.get("MAX_BODY_BYTES", "4096")),
+                   timeout=float(os.environ.get("LITELLM_TIMEOUT", "15")),
+                   max_inflight=int(os.environ.get("MAX_INFLIGHT", "64")),
+                   max_connections=int(os.environ.get("MAX_CONNECTIONS", "256")))
+
+
+# Cluster-internal only; the proxy env must never see the master key.
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def http_json(method: str, url: str, headers: dict[str, str] | None = None, body: Any = None,
@@ -78,10 +92,8 @@ def http_json(method: str, url: str, headers: dict[str, str] | None = None, body
     if data is not None:
         hdrs["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
-    # Cluster-internal only; the proxy env must never see the master key.
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with opener.open(req, timeout=timeout) as resp:  # nosec B310
+        with _OPENER.open(req, timeout=timeout) as resp:  # nosec B310
             raw, status = resp.read(), resp.status
     except urllib.error.HTTPError as err:
         raw, status = err.read(), err.code
@@ -116,6 +128,56 @@ def parse_config(body: Any) -> tuple[dict[str, str], str]:
     return {t: tiers[t] for t in TIERS}, default
 
 
+def slim(m: dict[str, Any]) -> dict[str, Any]:
+    """Keep only the fields the broker reads; LiteLLM's full entries are many times larger."""
+    params, info = m.get("litellm_params") or {}, m.get("model_info") or {}
+    keep_p = ("model", "complexity_router_config", "complexity_router_default_model", "hybrid_router_config")
+    return {"model_name": m.get("model_name"),
+            "litellm_params": {k: params[k] for k in keep_p if k in params},
+            "model_info": {k: info[k] for k in ("id", "owner", "managed_by", "mode") if k in info}}
+
+
+class ModelCache:
+    """Single-flight /model/info: concurrent callers share one read instead of each holding a copy."""
+
+    def __init__(self, read: Callable[[], list[dict[str, Any]]], clock: Callable[[], float],
+                 sleep: Callable[[float], None], gap: float):
+        self._read, self._clock, self._sleep, self._gap = read, clock, sleep, gap
+        self._cond = threading.Condition()
+        self._snap: tuple[int, float, list[dict[str, Any]]] | None = None  # (read number, start, models)
+        self._busy = False
+        self.started = 0  # number of the newest read begun
+
+    def get(self, after: int | None = None, max_age: float = 0.0) -> tuple[list[dict[str, Any]], int]:
+        """Models from a read begun after read number `after`, else from one at most max_age old."""
+        while True:
+            with self._cond:
+                snap = self._snap
+                if snap and (snap[0] > after if after is not None else self._clock() - snap[1] <= max_age):
+                    return snap[2], snap[0]
+                if self._busy:
+                    self._cond.wait(1.0)
+                    continue
+                wait = min(self._gap, snap[1] + self._gap - self._clock()) if snap else 0
+                if wait <= 0:
+                    self._busy = True
+                    self.started += 1
+                    num, start = self.started, self._clock()
+                    break
+            self._sleep(wait)
+        try:
+            models = self._read()
+        except BaseException:
+            with self._cond:
+                self._busy = False
+                self._cond.notify_all()
+            raise
+        with self._cond:
+            self._snap, self._busy = (num, start, models), False
+            self._cond.notify_all()
+        return models, num
+
+
 class Broker:
     """Router lifecycle in LiteLLM; owner checks happen here, never in LiteLLM."""
 
@@ -125,8 +187,23 @@ class Broker:
         self._fetch = fetch
         self._sleep = sleep
         self._clock = clock
-        # One replica; the lock keeps "one router per owner" true under concurrent calls.
-        self._lock = threading.Lock()
+        self.cache = ModelCache(self.models, clock, sleep, settings.read_gap)
+        # One replica. Per-owner locks keep one router per owner; the names lock (short, no
+        # LiteLLM writes under it) plus `_pending` keep router names unique across owners.
+        self._owner_locks: dict[str, threading.Lock] = {}
+        self._names = threading.Lock()
+        self._pending: set[str] = set()
+
+    @contextmanager
+    def _owner(self, owner: str) -> Iterator[None]:
+        with self._names:
+            lock = self._owner_locks.setdefault(owner, threading.Lock())
+        if not lock.acquire(timeout=self.s.lock_wait):
+            raise ApiError(503, "router service is busy; retry shortly", retry_after=5)
+        try:
+            yield
+        finally:
+            lock.release()
 
     def _call(self, method: str, path: str, body: Any = None) -> tuple[int, Any]:
         try:
@@ -139,7 +216,10 @@ class Broker:
         status, body = self._call("GET", "/model/info")
         if status != 200 or not isinstance(body, dict) or not isinstance(body.get("data"), list):
             raise ApiError(502, f"model service answered HTTP {status}")
-        return [m for m in body["data"] if isinstance(m, dict)]
+        return [slim(m) for m in body["data"] if isinstance(m, dict)]
+
+    def _recent(self) -> list[dict[str, Any]]:
+        return self.cache.get(max_age=self.s.cache_age)[0]
 
     @staticmethod
     def _is_router(m: dict[str, Any]) -> bool:
@@ -180,19 +260,21 @@ class Broker:
                 "complexity_router_config": {"tiers": tiers, "max_tokens_from_tier_model": False},
                 "complexity_router_default_model": default}
 
-    def _settle(self, done: Callable[[list[dict[str, Any]]], bool]) -> None:
+    def _settle(self, done: Callable[[list[dict[str, Any]]], bool], after: int | None = None) -> None:
         # Each LiteLLM worker syncs DB models on its own; several matching reads in a row
         # mean the workers agree, so the caller's next GET or chat sees this write.
+        after = self.cache.started if after is None else after
         deadline, streak = self._clock() + self.s.settle_timeout, 0
         while self._clock() < deadline:
-            streak = streak + 1 if done(self.models()) else 0
+            models, after = self.cache.get(after=after)
+            streak = streak + 1 if done(models) else 0
             if streak >= self.s.settle_reads:
                 return
             self._sleep(0.5)
         LOG.warning("model list did not settle in %ss", self.s.settle_timeout)
 
     def get(self, owner: str) -> dict[str, Any]:
-        mine = self._owned(self.models(), owner)
+        mine = self._owned(self._recent(), owner)
         if not mine:
             raise ApiError(404, "you have no router")
         return self.view(mine[0])
@@ -200,26 +282,32 @@ class Broker:
     def create(self, owner: str, body: Any) -> dict[str, Any]:
         tiers, default = parse_config(body)
         name = router_name(owner)
-        with self._lock:
-            models = self.models()
-            if self._owned(models, owner):
-                raise ApiError(409, "you already have a router; update or delete it")
-            if any(m.get("model_name") == name for m in models):
-                raise ApiError(409, f"model name {name} is taken")
-            self.check_targets(models, {*tiers.values(), default})
-            status, resp = self._call("POST", "/model/new", {
-                "model_name": name, "litellm_params": self._params(tiers, default),
-                "model_info": {"owner": owner, "managed_by": MANAGED_BY}})
-            if status != 200 or not isinstance(resp, dict) or not resp.get("model_id"):
-                raise ApiError(502, f"router create failed (HTTP {status})")
-            self._settle(lambda ms: bool(self._owned(ms, owner)))
+        with self._owner(owner):
+            with self._names:
+                models = self._recent()
+                if self._owned(models, owner):
+                    raise ApiError(409, "you already have a router; update or delete it")
+                if name in self._pending or any(m.get("model_name") == name for m in models):
+                    raise ApiError(409, f"model name {name} is taken")
+                self.check_targets(models, {*tiers.values(), default})
+                self._pending.add(name)
+            try:
+                status, resp = self._call("POST", "/model/new", {
+                    "model_name": name, "litellm_params": self._params(tiers, default),
+                    "model_info": {"owner": owner, "managed_by": MANAGED_BY}})
+                if status != 200 or not isinstance(resp, dict) or not resp.get("model_id"):
+                    raise ApiError(502, f"router create failed (HTTP {status})")
+                self._settle(lambda ms: bool(self._owned(ms, owner)))
+            finally:
+                with self._names:
+                    self._pending.discard(name)
         LOG.info(json.dumps({"event": "create", "owner": owner, "router": name}))
         return {"name": name, "tiers": tiers, "default": default}
 
     def update(self, owner: str, body: Any) -> dict[str, Any]:
         tiers, default = parse_config(body)
-        with self._lock:
-            models = self.models()
+        with self._owner(owner):
+            models = self._recent()
             mine = self._owned(models, owner)
             if not mine:
                 raise ApiError(404, "you have no router")
@@ -238,8 +326,8 @@ class Broker:
         return want
 
     def delete(self, owner: str) -> None:
-        with self._lock:
-            mine = self._owned(self.models(), owner)
+        with self._owner(owner):
+            mine = self._owned(self._recent(), owner)
             if not mine:
                 raise ApiError(404, "you have no router")
             for m in mine:
@@ -285,9 +373,48 @@ def handle(broker: Broker, method: str, path: str, headers: Any, body: Any) -> t
     raise ApiError(405, "method not allowed")
 
 
+BUSY = json.dumps({"error": "server busy; retry shortly"}).encode()
+BUSY_REPLY = (b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nRetry-After: 2\r\n"
+              b"Connection: close\r\nContent-Length: %d\r\n\r\n%s" % (len(BUSY), BUSY))
+
+
+class Server(ThreadingHTTPServer):
+    """One thread per connection, capped: past the cap a connection gets an instant 503."""
+
+    daemon_threads = True
+    request_queue_size = 128
+
+    def __init__(self, addr: tuple[str, int], handler: Any, max_connections: int):
+        self._slots = threading.BoundedSemaphore(max_connections)
+        super().__init__(addr, handler)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self._slots.acquire(blocking=False):
+            try:
+                request.settimeout(1)
+                request.sendall(BUSY_REPLY)
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+
 def make_handler(broker: Broker):
     class Handler(BaseHTTPRequestHandler):
         server_version = "router-broker"
+        # Bounds concurrent work; /healthz never waits on it.
+        gate = threading.BoundedSemaphore(broker.s.max_inflight)
         sys_version = ""
         protocol_version = "HTTP/1.1"
         timeout = 30  # drop idle or slow clients
@@ -295,16 +422,21 @@ def make_handler(broker: Broker):
         def log_message(self, fmt: str, *args: Any) -> None:  # silence default access log
             return
 
-        def _send(self, status: int, payload: Any) -> None:
+        def _send(self, status: int, payload: Any, retry_after: int | None = None) -> None:
             data = b"" if payload is None else json.dumps(payload).encode()
-            self.send_response(status)
-            if payload is not None:
-                self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            if data:
-                self.wfile.write(data)
+            try:
+                self.send_response(status)
+                if payload is not None:
+                    self.send_header("Content-Type", "application/json")
+                if retry_after:
+                    self.send_header("Retry-After", str(retry_after))
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                if data:
+                    self.wfile.write(data)
+            except OSError:
+                self.close_connection = True  # the caller went away
 
         def _body(self) -> Any:
             try:
@@ -312,6 +444,7 @@ def make_handler(broker: Broker):
             except ValueError:
                 raise ApiError(400, "bad Content-Length") from None
             if length < 0 or length > broker.s.max_body:
+                self.close_connection = True
                 raise ApiError(413, "request body too large")
             if length == 0:
                 return None
@@ -323,24 +456,28 @@ def make_handler(broker: Broker):
         def _handle(self, method: str) -> None:
             url = urlsplit(self.path)
             status = 500
+            if url.path == "/healthz" and method == "GET":
+                self._send(200, {"status": "ok"})
+                return
+            if not self.gate.acquire(timeout=broker.s.queue_wait):
+                self.close_connection = True
+                self._send(503, {"error": "server busy; retry shortly"}, retry_after=2)
+                LOG.warning(json.dumps({"method": method, "path": url.path, "status": 503, "busy": True}))
+                return
             try:
-                if url.path == "/healthz" and method == "GET":
-                    status = 200
-                    self._send(200, {"status": "ok"})
-                    return
                 body = self._body() if method in ("POST", "PUT") else None
                 status, payload = handle(broker, method, url.path, self.headers, body)
                 self._send(status, payload)
             except ApiError as err:
                 status = err.status
-                self._send(status, {"error": err.message})
+                self._send(status, {"error": err.message}, err.retry_after)
             except Exception:  # noqa: BLE001 - never leak internals (or the key) to the caller
                 LOG.error("request failed: %s", sys.exc_info()[0].__name__)
                 status = 500
                 self._send(500, {"error": "internal error"})
             finally:
-                if url.path != "/healthz":
-                    LOG.info(json.dumps({"method": method, "path": url.path, "status": status}))
+                self.gate.release()
+                LOG.info(json.dumps({"method": method, "path": url.path, "status": status}))
 
         def do_GET(self) -> None:  # noqa: N802
             self._handle("GET")
@@ -359,6 +496,8 @@ def make_handler(broker: Broker):
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    # One thread per connection: keep stacks small (the default reserves 8 MiB each).
+    threading.stack_size(int(os.environ.get("THREAD_STACK_BYTES", str(1 << 20))))
     settings = Settings.from_env()
     broker = Broker(settings)
     if sys.argv[1:] == ["cleanup"]:
@@ -370,8 +509,8 @@ def main() -> None:
         return
     if not settings.broker_token:
         raise SystemExit("BROKER_TOKEN is not set")
-    server = ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", 8080))), make_handler(broker))  # nosec B104
-    server.daemon_threads = True
+    server = Server(("0.0.0.0", int(os.environ.get("PORT", "8080"))), make_handler(broker),  # nosec B104
+                    settings.max_connections)
     LOG.info("router-broker listening")
     server.serve_forever()
 

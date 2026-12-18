@@ -44,6 +44,8 @@ spec:
           ports:
             - {name: http, containerPort: 8080}
           env:
+            # glibc makes up to 8 heaps per CPU (384 on cp1), one per busy thread: cap them.
+            - {name: MALLOC_ARENA_MAX, value: "2"}
             - {name: LITELLM_URL, value: "{{ agent_api_litellm_url }}"}
             - {name: EXCLUDED_MODELS, value: "{{ agent_api_broker_excluded_models | join(',') }}"}
             - name: LITELLM_MASTER_KEY

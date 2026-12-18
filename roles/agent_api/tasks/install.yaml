@@ -40,7 +40,8 @@
         rules:
           - apiGroups: [extensions.agents.x-k8s.io]
             resources: [sandboxclaims]
-            verbs: [get, list, create, delete]
+            # watch: readiness waits use one watch instead of polling.
+            verbs: [get, list, watch, create, delete]
       - apiVersion: rbac.authorization.k8s.io/v1
         kind: RoleBinding
         metadata:

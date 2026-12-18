@@ -159,7 +159,7 @@ class BrokerTest(unittest.TestCase):
         reads = iter([True, False] * 50)
         self.b._settle(lambda ms: next(reads))
         self.assertGreaterEqual(self.t[0], S.settle_timeout)
-        self.t[0] = 0.0
+        self.setUp()
         self.b._settle(lambda ms: True)
         self.assertEqual(self.t[0], 0.5 * (S.settle_reads - 1))
 
@@ -180,9 +180,15 @@ class BrokerTest(unittest.TestCase):
         self.assertEqual(ctx.exception.status, 502)
 
 
+def fake_time_broker(settings=S, fetch=None):
+    t = [0.0]
+    return rb.Broker(settings, fetch=fetch or FakeLiteLLM(), sleep=lambda s: t.__setitem__(0, t[0] + s),
+                     clock=lambda: t[0])
+
+
 class HandleTest(unittest.TestCase):
     def setUp(self):
-        self.b = rb.Broker(S, fetch=FakeLiteLLM(), sleep=lambda _: None)
+        self.b = fake_time_broker()
 
     def call(self, method, path, owner="alice", token="tok", body=None):
         headers = {"Authorization": f"Bearer {token}", rb.OWNER_HEADER: owner}
@@ -213,6 +219,133 @@ class HandleTest(unittest.TestCase):
         with self.assertRaises(rb.ApiError) as ctx:
             self.call("PATCH", "/routers/alice")
         self.assertEqual(ctx.exception.status, 405)
+
+
+class LockedLiteLLM(FakeLiteLLM):
+    """Thread-safe fake that counts /model/info reads."""
+
+    def __init__(self):
+        super().__init__()
+        import threading
+        self._lock = threading.Lock()
+        self.reads = 0
+
+    def __call__(self, method, url, headers=None, body=None, timeout=15):
+        with self._lock:
+            self.reads += url.endswith("/model/info")
+            return super().__call__(method, url, headers, body, timeout)
+
+
+class ConcurrencyTest(unittest.TestCase):
+    FAST = rb.Settings(litellm_url="http://litellm:4000", master_key="sk-master", broker_token="tok",
+                       excluded_models=frozenset(), settle_timeout=10, settle_reads=3, read_gap=0.005,
+                       lock_wait=5)
+
+    def run_all(self, b, owners):
+        import threading
+        import time as _t
+        out = {}
+
+        def one(owner):
+            try:
+                out[owner] = b.create(owner, {"tiers": TIERS})["name"]
+            except rb.ApiError as err:
+                out[owner] = err.status
+        b._sleep = lambda s: _t.sleep(0.01)
+        threads = [threading.Thread(target=one, args=(o,)) for o in owners]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+        return out
+
+    def test_parallel_creates_share_reads(self):
+        ll = LockedLiteLLM()
+        b = rb.Broker(self.FAST, fetch=ll)
+        owners = [f"u{i}" for i in range(20)]
+        out = self.run_all(b, owners)
+        self.assertEqual(out, {o: f"router-{o}" for o in owners})
+        # Serial settles would need 20 * (1 + 3) reads.
+        self.assertLess(ll.reads, 40, ll.reads)
+
+    def test_one_router_per_owner_and_unique_names(self):
+        ll = LockedLiteLLM()
+        out = self.run_all(rb.Broker(self.FAST, fetch=ll), ["a.b", "a-b", "a_b"])
+        self.assertEqual(sorted(map(str, out.values())), ["409", "409", "router-a-b"])
+        self.assertEqual(len([m for m in ll.models if m["model_info"].get("managed_by")]), 1)
+        b = rb.Broker(self.FAST, fetch=LockedLiteLLM())
+        b.create("x", {"tiers": TIERS})
+        self.assertEqual(self.run_all(b, ["x"]), {"x": 409})
+
+    def test_busy_owner_answers_503(self):
+        b = rb.Broker(rb.Settings("http://litellm:4000", "sk-master", "tok", frozenset(), lock_wait=0.01),
+                      fetch=FakeLiteLLM())
+        with b._owner("alice"):
+            with self.assertRaises(rb.ApiError) as ctx:
+                b.delete("alice")
+        self.assertEqual((ctx.exception.status, ctx.exception.retry_after), (503, 5))
+
+
+class ModelCacheTest(unittest.TestCase):
+    def setUp(self):
+        self.t, self.reads = [0.0], []
+        self.c = rb.ModelCache(lambda: self.reads.append(self.t[0]) or [{"n": len(self.reads)}],
+                               lambda: self.t[0], lambda s: self.t.__setitem__(0, self.t[0] + s), 0.25)
+
+    def test_age_and_after(self):
+        self.assertEqual(self.c.get(max_age=1)[1], 1)
+        self.t[0] = 0.5
+        self.assertEqual(self.c.get(max_age=1)[1], 1)  # reused
+        self.assertEqual(self.c.get(after=1)[1], 2)  # newer read forced
+        self.assertEqual(self.c.get(after=2)[1], 3)
+        self.assertEqual(self.reads, [0.0, 0.5, 0.75])  # spaced by the gap
+
+    def test_failed_read_releases(self):
+        def boom():
+            raise rb.ApiError(502, "down")
+        c = rb.ModelCache(boom, lambda: 0.0, lambda s: None, 0.25)
+        for _ in range(2):
+            with self.assertRaises(rb.ApiError):
+                c.get()
+
+    def test_models_are_slimmed(self):
+        ll = FakeLiteLLM()
+        ll.models[0]["model_info"]["input_cost_per_token"] = 1
+        ll.models[0]["litellm_params"]["api_key"] = "secret"
+        m = rb.Broker(S, fetch=ll).models()[0]
+        self.assertNotIn("input_cost_per_token", m["model_info"])
+        self.assertNotIn("api_key", m["litellm_params"])
+
+
+class ServerTest(unittest.TestCase):
+    def test_health_bypasses_a_saturated_gate(self):
+        import http.client
+        import threading
+        b = fake_time_broker(rb.Settings("http://litellm:4000", "sk-master", "tok", frozenset(),
+                                         max_inflight=1, queue_wait=0.05))
+        handler = rb.make_handler(b)
+        srv = rb.Server(("127.0.0.1", 0), handler, 8)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        gate = handler.gate
+
+        def get(path):
+            c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=5)
+            try:
+                c.request("GET", path, headers={"Authorization": "Bearer tok", rb.OWNER_HEADER: "alice"})
+                r = c.getresponse()
+                r.read()
+                return r.status, r.getheader("Retry-After")
+            finally:
+                c.close()
+        self.assertEqual(get("/routers/alice"), (404, None))
+        gate.acquire()
+        try:
+            self.assertEqual(get("/healthz"), (200, None))
+            self.assertEqual(get("/routers/alice"), (503, "2"))
+        finally:
+            gate.release()
 
 
 if __name__ == "__main__":

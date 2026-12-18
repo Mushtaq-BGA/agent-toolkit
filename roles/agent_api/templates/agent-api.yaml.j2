@@ -34,6 +34,8 @@ spec:
           ports:
             - {name: http, containerPort: 8080}
           env:
+            # glibc makes up to 8 heaps per CPU (384 on cp1), one per busy thread: cap them.
+            - {name: MALLOC_ARENA_MAX, value: "2"}
             - {name: AUTH_MODE, value: "{{ agent_api_auth_type }}"}
             - {name: LITELLM_URL, value: "{{ agent_api_litellm_url }}"}
             - {name: KEY_METADATA_FLAG, value: "{{ agent_api_key_metadata_flag }}"}
