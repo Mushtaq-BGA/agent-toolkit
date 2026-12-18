@@ -12,7 +12,7 @@ Complete the [single-node quickstart](quickstart.md) first. The agent uses the s
 |---|---|
 | A working install | The quickstart verify curls return a chat completion. |
 | `auth_type: litellm_vkey` | LiteLLM issues keys and sends gateway traces to Langfuse (the `init` default). |
-| A LiteLLM virtual key | Create one before you run the agent: [Access the model](https://github.com/intel/toolkit-manager/blob/main/docs/getting-started/deploy-models.md#access-the-model) in Toolkit Manager. |
+| A LiteLLM virtual key | Create one before you run the agent: [Access the model](https://github.com/intel/toolkit-manager/blob/main/docs/getting-started/deploy-models.md#access-the-model) in Installer (Toolkit Manager). |
 | A model with tool calling | The examples use `qwen2-5-coder-14b`, the quickstart model. Llama 3.1 8B does not support parallel tool calls. |
 | Python 3.10 or later | On the install host, or on a machine whose `/etc/hosts` maps the gateway hostnames to the host's IP. |
 
@@ -25,7 +25,7 @@ python3 -m venv ~/first-agent && source ~/first-agent/bin/activate
 pip install "langchain>=1.0,<2" "langchain-openai>=1.0,<2"
 ```
 
-Set the connection variables. Run the `cp` from the Toolkit Manager directory. Paste the virtual key you created (not the master key from the secret):
+Set the connection variables. Run the `cp` from the Installer (Toolkit Manager) directory. Paste the virtual key you created (not the master key from the secret):
 
 ```bash
 export AGENT_TOOLKIT_BASE_URL=https://litellm.inteltoolkits.ai/v1   # https://litellm.<base_domain_name>/v1

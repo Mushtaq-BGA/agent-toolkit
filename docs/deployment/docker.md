@@ -2,7 +2,7 @@
 
 [← Docs index](../README.md)
 
-This path is separate from Toolkit Manager. Compose uses the in-tree `docker/` bundle (`bash docker/deploy.sh`). `toolkit_manager.sh` installs Kubernetes. For a first run with Toolkit Manager, use the [single-node quickstart](../getting-started/quickstart.md).
+This path is separate from Installer (Toolkit Manager). Compose uses the in-tree `docker/` bundle (`bash docker/deploy.sh`). `toolkit_manager.sh` installs Kubernetes. For a first run with Installer (Toolkit Manager), use the [single-node quickstart](../getting-started/quickstart.md).
 
 This path runs the agent stack as **containers on a single Linux host**, without Kubernetes. You still get a model engine (vLLM or OpenVINO™ Model Server), LiteLLM, Redis, and Postgres, started by Docker Compose rather than Helm. It is meant for a lab or development server where you do not want to provision a cluster. Production stays on Kubernetes. More engine detail: [`docker/README.md`](../../docker/README.md).
 
@@ -128,7 +128,7 @@ bash docker/deploy.sh --down
 ## Related pages
 
 - [Docs index](../README.md)
-- [Single-node quickstart](../getting-started/quickstart.md): one-host Kubernetes install with Toolkit Manager
+- [Single-node quickstart](../getting-started/quickstart.md): one-host Kubernetes install with Installer (Toolkit Manager)
 - [Configuration](../configuration/configuration.md): YAML for the Kubernetes install
 - [Troubleshooting](../faq-and-troubleshooting/troubleshooting.md#docker-compose)
 - [Meet the Agent Toolkit](../overview/meet.md)

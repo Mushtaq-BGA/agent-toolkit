@@ -43,7 +43,7 @@ storage_backend: local-path      # local-path | nfs | ceph | netapp-trident | cu
 | `base_domain_name` | Public hostname of the API. Must match DNS/`/etc/hosts` and the certificate. |
 | `gateway_tls_mode` | `selfsigned` for a lab. `custom` plus cert/key paths for the cert from [Prerequisites](../getting-started/prerequisites.md). |
 | `existing_kubernetes` | Path to a kubeconfig if the cluster already exists. Omit to provision Kubernetes. |
-| `storage_backend` | Where PVCs go. `local-path` on one node; `nfs`, `ceph`, `netapp-trident`, or `custom` on several. NetApp: [NetApp ONTAP](https://github.com/intel/toolkit-manager/blob/main/docs/deployment/netapp-ontap.md) in Toolkit Manager |
+| `storage_backend` | Where PVCs go. `local-path` on one node; `nfs`, `ceph`, `netapp-trident`, or `custom` on several. NetApp: [NetApp ONTAP](https://github.com/intel/toolkit-manager/blob/main/docs/deployment/netapp-ontap.md) in Installer (Toolkit Manager) |
 | `object_store_backend` | S3 store for Loki, Tempo, and Langfuse. Default `seaweedfs`; use `external` for your own S3 endpoint |
 | `http_proxy` / `https_proxy` / `no_proxy` | [Corporate proxy](../deployment/proxy.md). `no_proxy` must include `.svc` and `.cluster.local`. |
 | `kubernetes_cluster_cidr` | Pod CIDR of a bring-your-own cluster. Set this when OpenShell is on so LiteLLM can admit sandbox traffic from that range. |

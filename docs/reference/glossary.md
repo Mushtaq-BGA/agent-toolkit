@@ -10,7 +10,7 @@ A program that calls a language model, then takes actions (run code, call a tool
 
 ## Agent toolkit
 
-This repository: Redis, pgvector, the sandbox, and optional OpenShell and KubeRay, plus the Kubernetes and model-serving pieces a full install brings up with them. [Toolkit Manager](../overview/meet.md#which-repository-to-start-from) clones it into `ext/` and installs, updates, and tears it down. Start at [Meet the Agent Toolkit](../overview/meet.md).
+This repository: Redis, pgvector, the sandbox, and optional OpenShell and KubeRay, plus the Kubernetes and model-serving pieces a full install brings up with them. Start at [Meet the Agent Toolkit](../overview/meet.md).
 
 ## `llm_services_autodeploy_models`
 
@@ -79,10 +79,6 @@ One piece of the stack (gateway, memory, sandbox, and so on) with a default you 
 ## RAG (Retrieval-Augmented Generation)
 
 Look up relevant text from a store (here: pgvector), then put it in the prompt so the model answers from your data. This toolkit provides pgvector. The full product is separate: [Intel® Chatbot Toolkit](https://swcatalog.intel.com/developer/docs/enterprise-rag).
-
-## Toolkit Manager
-
-Toolkit Manager installs, updates, and tears down Intel® Agent Toolkit. Clone [that repository](https://github.com/intel/toolkit-manager) and run commands from its root. `init agent-toolkit` clones this repository under `ext/`. See [Which repository to start from](../overview/meet.md#which-repository-to-start-from).
 
 ## Sandbox
 

@@ -25,7 +25,7 @@ The Envoy gateway binds to the control-plane node by default. With several contr
 
 ## 1. Seed config, then list every node
 
-Run these from the Toolkit Manager directory, on the host that will drive the install. [Meet the Agent Toolkit](../overview/meet.md) explains that Toolkit Manager installs, updates, and tears the toolkit down.
+Run these from the Installer (Toolkit Manager) directory, on the host that will drive the install.
 
 ```bash
 chmod +x toolkit_manager.sh
@@ -53,7 +53,7 @@ nodes_ssh_user: "ubuntu"
 nodes_ssh_key: "/home/ubuntu/.ssh/id_rsa"   # chmod 600
 ```
 
-The host that runs `install` must be able to SSH to every node with that key. Password logins are not enough; Ansible will fail. Jump hosts and hand-written Kubespray inventory are covered in Toolkit Manager: [Install the platform](https://github.com/intel/toolkit-manager/blob/main/docs/deployment/install-platform.md) and [Multi-node](https://github.com/intel/toolkit-manager/blob/main/docs/deployment/multi-node.md).
+The host that runs `install` must be able to SSH to every node with that key. Password logins are not enough; Ansible will fail. Jump hosts and hand-written Kubespray inventory are covered in Installer (Toolkit Manager): [Install the platform](https://github.com/intel/toolkit-manager/blob/main/docs/deployment/install-platform.md) and [Multi-node](https://github.com/intel/toolkit-manager/blob/main/docs/deployment/multi-node.md).
 
 Open these ports between nodes: Kubernetes API `6443`, etcd `2379–2380`, Calico BGP `179`, kubelet `10250`. Keep the NodePort range `30000–32767` off the public internet. Redis in this stack is ClusterIP on purpose; do not publish it as NodePort.
 
@@ -97,7 +97,7 @@ Then run the same gateway smoke test as the [single-node quickstart](../getting-
 
 ## Add a worker later
 
-Do **not** re-run `install` to grow a running cluster. Use Toolkit Manager node scaling:
+Do **not** re-run `install` to grow a running cluster. Use Installer (Toolkit Manager) node scaling:
 
 1. Add the worker under `nodes_workers` in `env/<name>/nodes.yaml`.
 2. Set up passwordless SSH from the installer host to the new node, the same way as [Prerequisites](../getting-started/prerequisites.md#1-ssh-keys).
@@ -108,12 +108,12 @@ Do **not** re-run `install` to grow a running cluster. Use Toolkit Manager node 
    ./toolkit_manager.sh add-node
    ```
 
-To remove a worker, delete it from `nodes_workers`, then run `./toolkit_manager.sh remove-node --dry-run` and `./toolkit_manager.sh remove-node`. Full rules: [Node scaling](https://github.com/intel/toolkit-manager/blob/main/docs/deployment/node-scaling.md) and [CLI](https://github.com/intel/toolkit-manager/blob/main/docs/reference/cli.md) in Toolkit Manager.
+To remove a worker, delete it from `nodes_workers`, then run `./toolkit_manager.sh remove-node --dry-run` and `./toolkit_manager.sh remove-node`. Full rules: [Node scaling](https://github.com/intel/toolkit-manager/blob/main/docs/deployment/node-scaling.md) and [CLI](https://github.com/intel/toolkit-manager/blob/main/docs/reference/cli.md) in Installer (Toolkit Manager).
 
 ## Notes
 
 - **Redis** runs as a single StatefulSet in this release, shared by all agents. It is not a Redis Cluster. High availability is a chart-values change, not the default.
-- **Model weights** live on the shared `model-store` PVC (`pvc_name` default `model-store`, size `llm_services_model_store_size`, default `200Gi`). On multi-node that volume must be ReadWriteMany (`storage_backend: nfs`, `ceph`, `netapp-trident`, or a custom RWX class — not `local-path`). See Toolkit Manager [Storage](https://github.com/intel/toolkit-manager/blob/main/docs/configuration/configuration.md#storage) and Inference Toolkit [Model catalog](https://github.com/intel/inference-toolkit/blob/main/docs/configuration/catalog.md#model-store-size).
+- **Model weights** live on the shared `model-store` PVC (`pvc_name` default `model-store`, size `llm_services_model_store_size`, default `200Gi`). On multi-node that volume must be ReadWriteMany (`storage_backend: nfs`, `ceph`, `netapp-trident`, or a custom RWX class — not `local-path`). See Installer (Toolkit Manager) [Storage](https://github.com/intel/toolkit-manager/blob/main/docs/configuration/configuration.md#storage) and Inference Toolkit [Model catalog](https://github.com/intel/inference-toolkit/blob/main/docs/configuration/catalog.md#model-store-size).
 - **Firewall:** in addition to the ports above, do not expose `30000–32767` to the internet. Leave Redis as ClusterIP.
 
 ## Troubleshooting

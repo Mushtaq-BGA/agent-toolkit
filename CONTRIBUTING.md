@@ -67,7 +67,7 @@ python3 -c "import yaml; yaml.safe_load(open('components.yaml'))"
 
 ### Testing on a cluster
 
-If you changed anything in `roles/` or `charts/`, please try it on a scratch cluster with [Toolkit Manager](https://github.com/intel/toolkit-manager). Point Toolkit Manager at your branch, then from the Toolkit Manager directory run:
+If you changed anything in `roles/` or `charts/`, please try it on a scratch cluster with Installer (Toolkit Manager). Point Installer (Toolkit Manager) at your branch, then from the Installer (Toolkit Manager) directory run:
 
 ```bash
 ./toolkit_manager.sh install agent-toolkit -- --check   # shows the install order without changing anything
@@ -95,7 +95,7 @@ A component is one service the toolkit installs on the cluster. Redis is a compo
 | `kuberay` | A Ray cluster for distributed Python jobs | No |
 | `keycloak_agent_config` | Keycloak setup for agents | Only when Keycloak is the gateway |
 
-So adding a component means teaching the toolkit to install one more service, like another vector database. When you run an install, Toolkit Manager clones this repository under `ext/` and runs each enabled component in dependency order.
+So adding a component means teaching the toolkit to install one more service, like another vector database. When you run an install, Installer (Toolkit Manager) clones this repository under `ext/` and runs each enabled component in dependency order.
 
 Each component is made of a few pieces:
 
@@ -104,7 +104,7 @@ Each component is made of a few pieces:
 | Role | `roles/<name>/` | The Ansible steps to install, check, and remove the service |
 | Chart (optional) | `charts/<name>/` | The Helm chart the role deploys, committed in the repository |
 | Settings | `config.yaml` | Defaults people can change, plus an on/off flag like `my_component_enabled: false` |
-| Registry entry | `components.yaml` | Tells Toolkit Manager the component exists and what it depends on |
+| Registry entry | `components.yaml` | Tells Installer (Toolkit Manager) the component exists and what it depends on |
 | Docs | `docs/<section>/`, `docs/README.md` | A short guide, linked from the docs index |
 
 Copying an existing component, like `roles/pgvector/` and `charts/pgvector/`, is usually the fastest way to start.
@@ -130,7 +130,7 @@ roles/<name>/
   ansible.builtin.include_tasks: "{{ component_action }}.yaml"
 ```
 
-Toolkit Manager sets `component_action` to `install`, `teardown`, or `validate`. It also passes `env_dir`, `env_name`, and `kubernetes_kubeconfig`.
+Installer (Toolkit Manager) sets `component_action` to `install`, `teardown`, or `validate`. It also passes `env_dir`, `env_name`, and `kubernetes_kubeconfig`.
 
 ### The registry entry
 
@@ -162,7 +162,7 @@ When someone runs `init agent-toolkit`, `config.yaml` gets copied to `env/<env>/
 
 - Use the `kubernetes.core.k8s` and `kubernetes.core.helm` modules rather than calling `kubectl` or `helm` from a shell task.
 - Keep variables flat, like `my_component_replicas`. Config files are merged, and a nested dictionary in one file overwrites the whole dictionary from another.
-- Start variable names with your component name. Every component Toolkit Manager installs shares the same variable namespace.
+- Start variable names with your component name. Every component Installer (Toolkit Manager) installs shares the same variable namespace.
 - Never commit secrets or anything under `env/`. Generate secrets during install, or read them from a Kubernetes Secret.
 - Keep LF line endings. `.gitattributes` handles this, but some copy tools sneak in CRLF, which breaks shell scripts on Linux.
 - If your change affects a command, a setting, or a default, update the guide that talks about it.

@@ -4,7 +4,7 @@
 
 KubeRay runs [Ray](https://www.ray.io/) inside the cluster: the KubeRay operator plus one Ray cluster with a head pod and autoscaled worker pods. Use it when an agent must distribute Python tasks, run actors, or scale workers on demand. It is off by default and not required for a first chat request.
 
-Toolkit Manager installs two components when KubeRay is enabled:
+Installer (Toolkit Manager) installs two components when KubeRay is enabled:
 
 1. **KubeRay operator**: a Kubernetes controller that manages `RayCluster` custom resources. Installed from the upstream `kuberay/kuberay-operator` Helm chart.
 2. **RayCluster**: a head pod (coordinator) and worker pods (task executors), deployed from this repository's `charts/kuberay` chart and reconciled by the operator.
@@ -104,7 +104,7 @@ Set the flag, plus any settings from the table, before the first `install` that 
 kuberay_enabled: true
 ```
 
-From the Toolkit Manager directory:
+From the Installer (Toolkit Manager) directory:
 
 ```bash
 ./toolkit_manager.sh install agent-toolkit

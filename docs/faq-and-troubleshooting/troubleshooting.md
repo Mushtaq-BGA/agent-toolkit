@@ -8,7 +8,7 @@ Problems you hit while installing or calling the API. If the error is specific t
 
 | What you see | What to try |
 |---|---|
-| `toolkit_manager.sh: No such file or directory` | You are in this toolkit repo. `cd` to Toolkit Manager and run the commands from that root. It installs, updates, and tears the toolkit down. [Meet the Agent Toolkit](../overview/meet.md) · [FAQ](frequently-asked-questions.md#where-installer) |
+| `toolkit_manager.sh: No such file or directory` | You are in this toolkit repo. Change to the Installer (Toolkit Manager) directory, the one that contains `toolkit_manager.sh`. [FAQ](frequently-asked-questions.md#where-installer) |
 | SSH connection refused during Kubespray | Check node IPs and the SSH key in `env/local/nodes.yaml` (the installer regenerates `inventory/hosts.yaml` from it). Confirm passwordless SSH from the installer host. [Prerequisites](../getting-started/prerequisites.md#1-ssh-keys) |
 | Node `NotReady` | On that node, run `systemctl status kubelet` and inspect the kubelet journal. |
 | Pods stuck `Pending` | `kubectl describe pod -n <ns> <pod>` and `kubectl describe node`: usually CPU, RAM, or a taint that blocks scheduling. |

@@ -2,9 +2,9 @@
 
 [← Docs index](../README.md)
 
-Intel® Agent Toolkit is a layer for running production AI agents on Intel® Platforms. It provides the services a model endpoint does not: session and long-term memory, an Agent Sandbox, tool integration, and tracing.
+Intel® Agent Toolkit is a ready-to-use toolkit that lets customers deploy faster, scale reliably, and focus on innovation—while Intel delivers all performance and system optimizations underneath.
 
-You choose the models to serve on Intel® Platforms. [Toolkit Manager](https://github.com/intel/toolkit-manager) installs the cluster (for example Kubernetes), the model gateway, and this toolkit in one run. Agents built with LangGraph, CrewAI, Microsoft Agent Framework, OpenClaw, or any other agentic framework connect through standard interfaces: an OpenAI-compatible endpoint for model calls, Redis and PostgreSQL/pgvector for memory and state, and the Agent Sandbox. Existing agent code needs no rewrite: change the base URL and the credentials.
+You choose the models to serve on Intel® Platforms. Agents built with LangGraph, CrewAI, Microsoft Agent Framework, OpenClaw, or any other agentic framework connect through standard interfaces: an OpenAI-compatible endpoint for model calls, Redis and PostgreSQL/pgvector for memory and state, and the Agent Sandbox. Existing agent code needs no rewrite: change the base URL and the credentials.
 
 <p align="center">
   <img src="../assets/overview.png" alt="Intel® Agent Toolkit. Your agent (LangGraph, CrewAI, OpenClaw, Microsoft Agent Framework) calls an API gateway (LiteLLM, auth, rate limits). The stack provides memory (Redis, PostgreSQL, pgvector), inference and routing (vLLM, SGLang, cloud LLMs), an agent sandbox for code execution, and observability (Langfuse, Prometheus, Grafana). Deployment scales from one node to a rack with Ansible, Helm, and autoscaling, on a cluster (for example Kubernetes) or Docker Compose, using Intel® Xeon® processors for orchestration and execution, with GPUs and cloud LLMs for inference.">
@@ -25,9 +25,7 @@ Orchestration frameworks such as LangGraph, CrewAI, Microsoft Agent Framework, a
 
 ## Which repository to start from
 
-Install from [Toolkit Manager](https://github.com/intel/toolkit-manager), not from this repository. `./toolkit_manager.sh` lives there: `init agent-toolkit` clones this repo under `ext/` and writes live config under `env/local/`. Edit those files; do not treat the YAML in this GitHub repo as the running config.
-
-Toolkit Manager can also install [Intel® Inference Toolkit](https://github.com/intel/inference-toolkit) (`init inference`) and [Intel® Chatbot Toolkit](https://github.com/intel/chatbot-toolkit) (`init erag`).
+Installer (Toolkit Manager) installs, updates, and tears down this toolkit. Clone it and run the commands from that directory. `./toolkit_manager.sh` lives there: `init agent-toolkit` clones this repo under `ext/` and writes live config under `env/local/`. Edit those files. The YAML in this Git repository is the defaults `init` copies from.
 
 For the first run, use [Prerequisites](../getting-started/prerequisites.md) and the [single-node quickstart](../getting-started/quickstart.md). For more than one host, use [multi-node deployment](../deployment/multi-node.md).
 

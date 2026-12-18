@@ -13,13 +13,13 @@
 
 **Quickly deploy a production-ready, open source agentic AI stack.**
 
-> An agentic AI stack with an API gateway, inference routing, agent memory, sandboxed code execution, and observability. Toolkit Manager installs these pieces for you.
+> An agentic AI stack with an API gateway, inference routing, agent memory, sandboxed code execution, and observability.
 
 ---
 
 Teams that want **production AI agents** usually discover that a language-model endpoint is not enough. An agent has to remember a conversation, look up company data, call internal APIs, and sometimes run code it just generated. Doing that on a public cloud API also means prompts and documents leave the premises, and every team rebuilds the same plumbing: a gateway (LiteLLM), memory (Redis and pgvector), a sandbox, and traces (Langfuse).
 
-Intel® Agent Toolkit is that plumbing on **Intel® Platforms** you already operate. [Toolkit Manager](https://github.com/intel/toolkit-manager) installs, updates, and tears it down, including the cluster and model serving. Applications keep an **OpenAI-compatible API**, so developers change the base URL and the API key and keep using LangGraph, CrewAI, OpenClaw, Microsoft Agent Framework, or a similar framework. Data and weights stay on your hardware. A GPU is not required, because memory, tools, and coordination run on the CPU, while a GPU or a cloud model can still answer the language-model call when you want that.
+Intel® Agent Toolkit is that plumbing on **Intel® Platforms** you already operate. Applications keep an **OpenAI-compatible API**, so developers change the base URL and the API key and keep using LangGraph, CrewAI, OpenClaw, Microsoft Agent Framework, or a similar framework. Data and weights stay on your hardware. A GPU is not required, because memory, tools, and coordination run on the CPU, while a GPU or a cloud model can still answer the language-model call when you want that.
 
 <p align="center">
   <img src="docs/assets/overview.png" alt="Intel® Agent Toolkit. Your agent (LangGraph, CrewAI, OpenClaw, Microsoft Agent Framework) calls an API gateway (LiteLLM, auth, rate limits). The stack provides memory (Redis, PostgreSQL, pgvector), inference and routing (vLLM, SGLang, cloud LLMs), an agent sandbox for code execution, and observability (Langfuse, Prometheus, Grafana). Deployment scales from one node to a rack with Ansible, Helm, and autoscaling, on a cluster (for example Kubernetes) or Docker Compose, using Intel® Xeon® processors for orchestration and execution, with GPUs and cloud LLMs for inference.">
@@ -59,13 +59,13 @@ The toolkit is framework-agnostic. Agents built with LangGraph, CrewAI, Microsof
 
 ## Quickstart
 
-Start here to run the agent platform on one host. Toolkit Manager installs the stack and one chat model; the last step calls the gateway so you can see that it answers. Defaults are domain `inteltoolkits.ai` and model `qwen2-5-coder-14b` (about 131 GB of RAM for the whole stack).
+Start here to run the agent platform on one host. Installer (Toolkit Manager) installs the stack and one chat model; the last step calls the gateway so you can see that it answers. Defaults are domain `inteltoolkits.ai` and model `qwen2-5-coder-14b` (about 131 GB of RAM for the whole stack).
 
 Complete **[Prerequisites](docs/getting-started/prerequisites.md)** once before you start (Intel® AMX, SSH, and the kernel settings).
 
-### 1. Get Toolkit Manager and seed the config
+### 1. Clone Installer (Toolkit Manager) and seed the config
 
-Clone Toolkit Manager, install its tools, then create an `env/local/` directory with the defaults for this toolkit. Run every later command from that directory.
+Clone Installer (Toolkit Manager), install its tools, then create an `env/local/` directory with the defaults for this toolkit. Run every later command from that directory.
 
 <!-- golden-path: timeout 1800 -->
 ```bash
@@ -130,9 +130,9 @@ When you want a different domain or model, use the [single-node quickstart](docs
 |---|---|---|
 | **Single node** | The agent platform on one machine. Start here. | [Single-node quickstart](docs/getting-started/quickstart.md) |
 | **Multi-node** | One control plane plus workers | [Multi-node](docs/deployment/multi-node.md) |
-| **Docker Compose** | Containers on one Linux host, without Toolkit Manager | [Docker](docs/deployment/docker.md) |
+| **Docker Compose** | Containers on one Linux host. Uses `docker/deploy.sh`. | [Docker](docs/deployment/docker.md) |
 
-Also available: [rack-scale](docs/deployment/rack-scale.md) and [Intel® Arc™ GPU](docs/deployment/intel-arc.md) (both via Toolkit Manager). For Intel® Arc™ Pro B-Series (B70) and other Xe GPUs, start with Toolkit Manager’s [Install the platform](https://github.com/intel/toolkit-manager/blob/main/docs/deployment/install-platform.md) (GPU device plugin), then [Intel® Arc™ GPU](docs/deployment/intel-arc.md) to serve a model.
+Also available: [rack-scale](docs/deployment/rack-scale.md) and [Intel® Arc™ GPU](docs/deployment/intel-arc.md). For Intel® Arc™ Pro B-Series (B70) and other Xe GPUs, start with [Install the platform](https://github.com/intel/toolkit-manager/blob/main/docs/deployment/install-platform.md) (GPU device plugin), then [Intel® Arc™ GPU](docs/deployment/intel-arc.md) to serve a model.
 
 ---
 
@@ -146,7 +146,7 @@ The map of every guide is the [docs index](docs/README.md). Start here:
 - [OpenShell](docs/reference/openshell.md) — policy layer on the Agent Sandbox (`openshell_enabled: true`)
 - [Troubleshooting](docs/faq-and-troubleshooting/troubleshooting.md)
 
-Related software Toolkit Manager can install: [Intel® Inference Toolkit](https://github.com/intel/inference-toolkit) and [Intel® Chatbot Toolkit](https://swcatalog.intel.com/developer/docs/enterprise-rag).
+Related software: [Intel® Inference Toolkit](https://github.com/intel/inference-toolkit) and [Intel® Chatbot Toolkit](https://swcatalog.intel.com/developer/docs/enterprise-rag).
 
 > Discover more AI software on the [Intel® Software Catalog](https://swcatalog.intel.com/).
 

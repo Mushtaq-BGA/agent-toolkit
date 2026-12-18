@@ -23,7 +23,7 @@ The CPU, RAM, and disk rows are the sizing. Catalog models set `require_amx: tru
 You also need:
 
 - `sudo` on the host that runs the installer
-- **No Docker on cluster nodes.** Cluster installs use containerd. Uninstall Docker before you run Toolkit Manager (it will not install while `docker.service` is present); Kubespray also deletes Docker and `/var/lib/docker` on those nodes. See [Toolkit Manager prerequisites](https://github.com/intel/toolkit-manager/blob/main/docs/getting-started/prerequisites.md). The [Docker Compose](../deployment/docker.md) path is separate and does not use Toolkit Manager.
+- **No Docker on cluster nodes.** Cluster installs use containerd. Uninstall Docker before you run Installer (Toolkit Manager) (it will not install while `docker.service` is present); Kubespray also deletes Docker and `/var/lib/docker` on those nodes. See [Installer (Toolkit Manager) prerequisites](https://github.com/intel/toolkit-manager/blob/main/docs/getting-started/prerequisites.md). The [Docker Compose](../deployment/docker.md) path is separate and does not use Installer (Toolkit Manager).
 - Network access to pull container images and Helm charts
 - A [Hugging Face](https://huggingface.co) token with read access when a model is gated (Llama, Gemma). The default `qwen2-5-coder-14b` is not gated.
 
@@ -60,7 +60,7 @@ ssh -i ~/.ssh/id_rsa <USERNAME>@<IP_ADDRESS>
 
 If you use a bastion, the installer host must still reach the nodes through it.
 
-After `init`, list machines in `env/<name>/nodes.yaml` (`nodes_control_plane`, `nodes_workers`). The installer regenerates `inventory/hosts.yaml` from that file on every run, so do not hand-edit `hosts.yaml` while `nodes.yaml` lists machines. For one server, leave the localhost defaults `init` wrote. For several servers, see [Install the platform](https://github.com/intel/toolkit-manager/blob/main/docs/deployment/install-platform.md) and [Multi-node](https://github.com/intel/toolkit-manager/blob/main/docs/deployment/multi-node.md) in Toolkit Manager (Agent Toolkit summary: [multi-node deployment](../deployment/multi-node.md#1-seed-config-then-list-every-node)).
+After `init`, list machines in `env/<name>/nodes.yaml` (`nodes_control_plane`, `nodes_workers`). The installer regenerates `inventory/hosts.yaml` from that file on every run, so do not hand-edit `hosts.yaml` while `nodes.yaml` lists machines. For one server, leave the localhost defaults `init` wrote. For several servers, see [Install the platform](https://github.com/intel/toolkit-manager/blob/main/docs/deployment/install-platform.md) and [Multi-node](https://github.com/intel/toolkit-manager/blob/main/docs/deployment/multi-node.md) in Installer (Toolkit Manager) (Agent Toolkit summary: [multi-node deployment](../deployment/multi-node.md#1-seed-config-then-list-every-node)).
 
 ## 2. DNS and TLS
 <a id="dns-and-ssltls"></a>

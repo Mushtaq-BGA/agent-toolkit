@@ -6,9 +6,9 @@ This walkthrough installs the Agent Toolkit on **one host**: a single machine, p
 
 Complete **[Prerequisites](prerequisites.md)** first (SSH and host prep). No certificate is needed: the installer generates one. `/etc/hosts` can wait until after install for browsers; the smoke test uses `--resolve`. If you have more than one host, use [multi-node deployment](../deployment/multi-node.md) instead.
 
-Run every command from the [Toolkit Manager](https://github.com/intel/toolkit-manager) directory, the one that contains `toolkit_manager.sh`.
+Run every command from the Installer (Toolkit Manager) directory, the one that contains `toolkit_manager.sh`.
 
-## 1. Install Toolkit Manager and seed config
+## 1. Clone Installer (Toolkit Manager) and seed config
 
 ```bash
 git clone https://github.com/intel/toolkit-manager.git
@@ -26,7 +26,7 @@ All live config is under `env/local/`. Change those files, not the copies in git
 ### `env/local/global_config.yaml`: domain
 
 ```yaml
-base_domain_name: inteltoolkits.ai   # Toolkit Manager default; change only if you use your own domain
+base_domain_name: inteltoolkits.ai   # Installer (Toolkit Manager) default; change only if you use your own domain
 ```
 
 | Field | What it means |
@@ -60,7 +60,7 @@ Use a catalog name from `env/local/models.yaml`, not a raw Hugging Face id. To s
 ./model-manager list --catalog
 ```
 
-Deploy more later with `./model-manager deploy <name>`. Full steps: [Deploy a model](https://github.com/intel/toolkit-manager/blob/main/docs/getting-started/deploy-models.md) in Toolkit Manager.
+Deploy more later with `./model-manager deploy <name>`. Full steps: [Deploy a model](https://github.com/intel/toolkit-manager/blob/main/docs/getting-started/deploy-models.md) in Installer (Toolkit Manager).
 
 ## 4. Install
 
@@ -72,7 +72,7 @@ This builds Kubernetes (unless you set `existing_kubernetes`), then model servin
 
 ## 5. Confirm it works
 
-Same check as Toolkit Manager ([Agent Toolkit](https://github.com/intel/toolkit-manager/blob/main/docs/getting-started/agent-toolkit.md)): `--resolve` plus the installer CA. Browsers still need `/etc/hosts` (or DNS) after you have the gateway IP; see [Prerequisites](prerequisites.md#2-dns-and-tls).
+The smoke test uses `--resolve` plus the installer CA. Browsers still need `/etc/hosts` (or DNS) after you have the gateway IP; see [Prerequisites](prerequisites.md#2-dns-and-tls).
 
 ```bash
 export KUBECONFIG=$(pwd)/env/local/kubeconfig.yaml

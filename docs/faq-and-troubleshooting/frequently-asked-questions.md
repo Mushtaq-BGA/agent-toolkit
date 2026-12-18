@@ -10,7 +10,7 @@ Short answers to the questions that come up most often. Installation steps stay 
 - [How is this different from LangGraph or CrewAI?](#vs-frameworks)
 - [Do I need a GPU?](#gpu)
 - [Can I use OpenAI, Anthropic, or Gemini?](#cloud-models)
-- [Where do I run the installer?](#where-installer)
+- [Where do I run Installer (Toolkit Manager)?](#where-installer)
 - [Which YAML files do I edit?](#which-yaml)
 - [Do I need a Hugging Face token?](#hf-token)
 - [How do I know it is up?](#is-it-up)
@@ -23,7 +23,7 @@ Short answers to the questions that come up most often. Installation steps stay 
 
 ## What is the Agent Toolkit?
 
-Intel® Agent Toolkit is the infrastructure for production agents. [Toolkit Manager](../overview/meet.md#which-repository-to-start-from) installs, updates, and tears it down. A model endpoint is not enough for production agents: they also need Redis for short-term memory, PostgreSQL with pgvector for long-term memory, a code sandbox, and optionally Ray. Applications still call an OpenAI-compatible HTTPS API; only the base URL and key change.
+Intel® Agent Toolkit is a ready-to-use toolkit that lets customers deploy faster, scale reliably, and focus on innovation—while Intel delivers all performance and system optimizations underneath. Applications still call an OpenAI-compatible HTTPS API; only the base URL and key change.
 
 See [Meet the Agent Toolkit](../overview/meet.md) for what install brings up and a request-flow diagram.
 
@@ -47,9 +47,9 @@ Yes. LiteLLM can proxy those providers next to the local vLLM models. Your appli
 
 <a id="where-installer"></a>
 
-## Where do I run the installer?
+## Where do I run Installer (Toolkit Manager)?
 
-From the Toolkit Manager directory. That repository contains `./toolkit_manager.sh`. `init agent-toolkit` clones this repository under `ext/`. Toolkit Manager installs, updates, and tears the toolkit down. See [Meet the Agent Toolkit](../overview/meet.md). Related software: [Intel® Inference Toolkit](https://github.com/intel/inference-toolkit) and [Intel® Chatbot Toolkit](https://swcatalog.intel.com/developer/docs/enterprise-rag).
+From the Installer (Toolkit Manager) directory, the one that contains `./toolkit_manager.sh`. `init agent-toolkit` clones this repository under `ext/`. See [Which repository to start from](../overview/meet.md#which-repository-to-start-from).
 
 <a id="which-yaml"></a>
 

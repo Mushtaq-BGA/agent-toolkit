@@ -4,10 +4,9 @@
   <img src="assets/banner.jpg" alt="Intel® Agent Toolkit">
 </p>
 
-The technical documentation for Intel® Agent Toolkit. Start with **Meet** for the what and why, **Get started** to stand it up, then **Deployment**, **Customize**, **Operate**, or **Reference** as you need them.
+Intel® Agent Toolkit is a ready-to-use toolkit that lets customers deploy faster, scale reliably, and focus on innovation—while Intel delivers all performance and system optimizations underneath.
 
-> [!IMPORTANT]
-> Toolkit Manager installs and operates this toolkit. Clone **that** repository, run every command from its root, and `init agent-toolkit` will fetch this one into `ext/` for you. See [Meet the Agent Toolkit](overview/meet.md).
+The technical documentation for Intel® Agent Toolkit. Start with **Meet** for the what and why, **Get started** to stand it up, then **Deployment**, **Customize**, **Operate**, or **Reference** as you need them.
 
 ## Meet
 
@@ -30,12 +29,12 @@ The technical documentation for Intel® Agent Toolkit. Start with **Meet** for t
 | Guide | What it covers |
 |---|---|
 | [Multi-node](deployment/multi-node.md) | One control plane plus worker nodes |
-| [Rack-scale](deployment/rack-scale.md) | High-speed fabric via Toolkit Manager (`rack_scale_enabled`) |
-| [Intel® Arc™ GPU](deployment/intel-arc.md) | GPU serving via Toolkit Manager (`vllm-xpu`), including Arc Pro B-Series / B70 |
-| [Docker Compose](deployment/docker.md) | Containers on one Linux host without Toolkit Manager |
+| [Rack-scale](deployment/rack-scale.md) | High-speed fabric (`rack_scale_enabled`) |
+| [Intel® Arc™ GPU](deployment/intel-arc.md) | GPU serving (`vllm-xpu`), including Arc Pro B-Series / B70 |
+| [Docker Compose](deployment/docker.md) | Containers on one Linux host. Uses `docker/deploy.sh`. |
 | [Decommission](deployment/decommission.md) | Tear the install down and install again |
 
-Behind a corporate proxy: [Corporate proxy](deployment/proxy.md). Related installs: [Inference Toolkit](https://github.com/intel/inference-toolkit) (`init inference`), [Chatbot Toolkit](https://github.com/intel/chatbot-toolkit) (`init erag`). Model catalog and `./model-manager deploy`: [Deploy a model](https://github.com/intel/toolkit-manager/blob/main/docs/getting-started/deploy-models.md) in Toolkit Manager.
+Behind a corporate proxy: [Corporate proxy](deployment/proxy.md). Related products: [Intel® Inference Toolkit](https://github.com/intel/inference-toolkit), [Intel® Chatbot Toolkit](https://github.com/intel/chatbot-toolkit). Model catalog and `./model-manager deploy`: [Deploy a model](https://github.com/intel/toolkit-manager/blob/main/docs/getting-started/deploy-models.md).
 
 ## Customize
 
