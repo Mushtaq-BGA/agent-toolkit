@@ -143,7 +143,7 @@
          | replace('python-runtime-sandbox:AGENT_SANDBOX_VERSION', agent_sandbox_python_runtime_image)
          | replace('AGENT_SANDBOX_VERSION', agent_sandbox_version)
          | replace('imagePullPolicy: Never', 'imagePullPolicy: IfNotPresent')
-         | from_yaml_all | map('combine', _asb_dns_patch, recursive=True) | list }}
+         | from_yaml_all | select | map('combine', _asb_dns_patch, recursive=True) | list }}
 
 # The controller's template NetworkPolicies select a label warm-pool sandboxes never carry, and a
 # claimed sandbox loses its warm-pool label; sandbox-name-hash stays on every sandbox pod for its life.
@@ -234,7 +234,7 @@
         - name: "agent_sandbox | Template and apply kata SandboxTemplate"
           kubernetes.core.k8s:
             state: present
-            definition: "{{ kata_templates_content['content'] | b64decode | regex_replace('KATA_RUNTIME_CLASS', kata_template_runtime_class | trim) | regex_replace('KATA_NODE_LABEL_KEY', kata_node_label_key) | regex_replace('python-runtime-sandbox:AGENT_SANDBOX_VERSION', agent_sandbox_python_runtime_image) | regex_replace('imagePullPolicy: Never', 'imagePullPolicy: IfNotPresent') | from_yaml_all | map('combine', _asb_dns_patch, recursive=True) | list }}"
+            definition: "{{ kata_templates_content['content'] | b64decode | regex_replace('KATA_RUNTIME_CLASS', kata_template_runtime_class | trim) | regex_replace('KATA_NODE_LABEL_KEY', kata_node_label_key) | regex_replace('python-runtime-sandbox:AGENT_SANDBOX_VERSION', agent_sandbox_python_runtime_image) | regex_replace('imagePullPolicy: Never', 'imagePullPolicy: IfNotPresent') | from_yaml_all | select | map('combine', _asb_dns_patch, recursive=True) | list }}"
 
         - name: "agent_sandbox | Verify kata SandboxTemplate created"
           kubernetes.core.k8s_info:
