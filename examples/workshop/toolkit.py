@@ -8,9 +8,12 @@ import json
 import os
 import pathlib
 import re
+import socket
 import ssl
 import tempfile
 import time
+import urllib.parse
+import urllib.request
 from datetime import datetime
 from typing import Any
 
@@ -21,6 +24,10 @@ _HERE = pathlib.Path(__file__).resolve().parent
 _THINK = re.compile(r"<think>.*?</think>\s*", re.S)
 # Sized for 50 users on one CPU platform: slow answers are normal, a dead connection is not.
 TIMEOUT = httpx.Timeout(180, connect=15)
+# TCP keepalive turns a silently dropped connection into an error (then a retry) in ~20 s instead of the 180 s timeout.
+_KEEPALIVE = [(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)] + [
+    (socket.IPPROTO_TCP, getattr(socket, name), val)
+    for name, val in (("TCP_KEEPIDLE", 10), ("TCP_KEEPINTVL", 5), ("TCP_KEEPCNT", 3)) if hasattr(socket, name)]
 GUARD = {"guardrails": ["content_safety"]}  # opt in to the platform's content-safety check per request
 BUSY_HINT = ("The platform is busy or a model is slow right now (everyone shares it). "
              "Wait a few seconds and run the cell again; if it keeps failing, tell the instructor.")
@@ -170,10 +177,17 @@ class Toolkit:
         self.ca_file = _trust_bundle(ca_bundle or os.environ.get("TOOLKIT_CA_BUNDLE"))
         self.ssl = ssl.create_default_context(cafile=self.ca_file or certifi.where())
         self._headers = {"Authorization": f"Bearer {self.api_key}"}
-        self.http = httpx.Client(base_url=self.agent_url, headers=self._headers, verify=self.ssl, timeout=TIMEOUT)
-        self.llm = httpx.Client(base_url=self.base_url, headers=self._headers, verify=self.ssl, timeout=TIMEOUT)
+        self.http = httpx.Client(base_url=self.agent_url, headers=self._headers, timeout=TIMEOUT, transport=self._transport(self.agent_url))
+        self.llm = httpx.Client(base_url=self.base_url, headers=self._headers, timeout=TIMEOUT, transport=self._transport())
         self._models: list[str] | None = None
         _install_hint()
+
+    def _transport(self, url: str = "", aio: bool = False, **kw: Any) -> httpx.BaseTransport | httpx.AsyncBaseTransport:
+        # An explicit transport skips httpx's proxy env lookup, so apply HTTPS_PROXY/NO_PROXY here.
+        host = urllib.parse.urlsplit(url or self.base_url).hostname or ""
+        proxy = None if urllib.request.proxy_bypass(host) else urllib.request.getproxies().get("https")
+        cls = httpx.AsyncHTTPTransport if aio else httpx.HTTPTransport
+        return cls(verify=self.ssl, socket_options=_KEEPALIVE, proxy=proxy, **kw)
 
     def __repr__(self) -> str:
         return f"Toolkit(base_url={self.base_url!r}, agent_api_url={self.agent_url!r})"
@@ -188,13 +202,13 @@ class Toolkit:
         from openai import OpenAI
         # max_retries: the SDK backs off and retries 429, 5xx and timeouts by itself.
         return OpenAI(base_url=self.openai_base_url, api_key=self.api_key, max_retries=2,
-                      http_client=httpx.Client(verify=self.ssl, timeout=TIMEOUT))
+                      http_client=httpx.Client(timeout=TIMEOUT, transport=self._transport()))
 
     def async_openai(self):
         from openai import AsyncOpenAI
         return AsyncOpenAI(base_url=self.openai_base_url, api_key=self.api_key, max_retries=2,
-                           http_client=httpx.AsyncClient(verify=self.ssl, timeout=TIMEOUT,
-                                                         limits=httpx.Limits(max_connections=20)))
+                           http_client=httpx.AsyncClient(timeout=TIMEOUT, transport=self._transport(
+                               aio=True, limits=httpx.Limits(max_connections=20))))
 
     def _others_router(self, name: str) -> bool:
         """Personal routers (router-<user>) of other attendees: listed by LiteLLM, but not yours to use."""
