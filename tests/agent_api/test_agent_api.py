@@ -10,6 +10,7 @@ import socket
 import struct
 import sys
 import unittest
+from datetime import datetime, timezone
 from dataclasses import replace
 
 SRC = pathlib.Path(__file__).resolve().parents[2] / "roles" / "agent_api" / "files" / "agent_api.py"
@@ -528,6 +529,20 @@ class SlowSandboxTest(unittest.TestCase):
         with self.assertRaises(api.ApiError) as ctx:
             self.sbx.execute(ALICE, sid, "id", None)
         self.assertEqual(ctx.exception.status, 404)
+
+    def test_claim_gone_while_waiting_is_410(self):
+        sid = self.sbx.create(ALICE)["id"]
+        self.kube.wait_ready = lambda name, timeout: None  # expired or deleted meanwhile
+        with self.assertRaises(api.ApiError) as ctx:
+            self.sbx.execute(ALICE, sid, "id", None)
+        self.assertEqual(ctx.exception.status, 410)
+
+    def test_ttl_covers_the_ready_wait(self):
+        sid = self.sbx.create(ALICE, ttl=600)["id"]
+        shutdown = self.kube.claims[sid]["spec"]["lifecycle"]["shutdownTime"]
+        left = (datetime.strptime(shutdown, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+                - datetime.now(timezone.utc)).total_seconds()
+        self.assertGreater(left, 600 + BASE.ready_timeout - 5)
 
     def test_output_over_the_cap_is_refused(self):
         sbx = api.Sandboxes(BASE, FakeKube(), fetch=self.fetch, sleep=lambda _: None)

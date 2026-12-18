@@ -498,7 +498,8 @@ class Sandboxes:
         if len(self.kube.list_claims(ident.owner)) >= self.s.max_sandboxes:
             raise ApiError(429, f"sandbox limit reached ({self.s.max_sandboxes}); delete one first")
         name = f"u-{ident.owner[:10]}-{secrets.token_hex(4)}"
-        shutdown = (datetime.now(timezone.utc) + timedelta(seconds=ttl)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        # The TTL counts from readiness, so a cold start under load cannot eat it.
+        shutdown = (datetime.now(timezone.utc) + timedelta(seconds=ttl + self.s.ready_timeout)).strftime("%Y-%m-%dT%H:%M:%SZ")
         body = {
             "apiVersion": Kube.GROUP, "kind": "SandboxClaim",
             "metadata": {"name": name, "namespace": self.s.sandbox_namespace,
@@ -534,7 +535,10 @@ class Sandboxes:
     def execute(self, ident: Identity, sid: str, command: str, timeout: int | None) -> dict[str, Any]:
         claim = self._owned(ident, sid)
         if not claim_sandbox(claim)[1]:
-            claim = self._check_owner(ident, self.kube.wait_ready(sid, self.s.ready_timeout))
+            waited = self.kube.wait_ready(sid, self.s.ready_timeout)
+            if waited is None:
+                raise ApiError(410, "sandbox expired or was deleted before it was ready; create a new one")
+            claim = self._check_owner(ident, waited)
         sandbox, ready = claim_sandbox(claim)
         if not sandbox or not ready:
             raise ApiError(409, "sandbox is still starting; retry shortly", retry_after=5)
