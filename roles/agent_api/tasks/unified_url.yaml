@@ -6,9 +6,12 @@
 - name: "agent_api | unified | Needs subdomain ListenerSet publishing"
   ansible.builtin.assert:
     that:
-      - gateway_publish.mode | default('subdomain') == 'subdomain'
+      - routing_mode | default('subdomain') == 'subdomain'
       - gateway_publish.attach | default('listenerset') == 'listenerset'
-    fail_msg: "agent_api_unified_url needs routing_mode subdomain and ListenerSet attach mode."
+      - not (agent_api_own_host | bool and agent_api_hostname == agent_api_unified_host)
+    fail_msg: >-
+      agent_api_unified_url needs routing_mode subdomain and ListenerSet attach mode, and
+      agent_api_own_host: false when agent_api_hostname is also the unified host.
     quiet: true
   when: _aa_unified_state == 'present'
 

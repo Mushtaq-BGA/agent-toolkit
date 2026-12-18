@@ -19,6 +19,9 @@ agent_api_route_timeout: "180s"
 # Unified URL: also serve the agent paths on the LiteLLM API host, so one base URL and key
 # cover models and agents. The route lives in the host's namespace (hosts are granted per namespace).
 agent_api_unified_url: false
+# false (with the unified URL on): drop the agents host and release its grant, e.g. to reuse
+# agent_api_hostname as the LiteLLM host.
+agent_api_own_host: true
 agent_api_unified_host: "{{ litellm_hostname | default('litellm.' ~ (base_domain_name | default('inteltoolkits.ai'))) }}"
 agent_api_unified_namespace: "{{ litellm_namespace | default('litellm') }}"
 agent_api_unified_listener: "litellm"   # ListenerSet and listener that serve that host

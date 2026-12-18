@@ -74,6 +74,8 @@
         - {Authorization: "Bearer eyJhbGciOiJub25lIn0.eyJzdWIiOiJ4In0."}
       loop_control:
         label: "{{ item.keys() | list | length }} header(s)"
+      # Unified-only: the agents host is gone unless it is the unified host itself.
+      when: agent_api_own_host | bool or not agent_api_unified_url | bool or agent_api_hostname == agent_api_unified_host
 
     - name: "agent_api | validate | Does the unified host resolve"
       ansible.builtin.getent:

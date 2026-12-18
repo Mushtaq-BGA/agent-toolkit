@@ -124,6 +124,11 @@
 
 # ── Gateway ────────────────────────────────────────────────────────────────────
 
+- name: "agent_api | Own host needed"
+  ansible.builtin.set_fact:
+    _aa_own_host: >-
+      {{ agent_api_gateway_publish | bool and (agent_api_own_host | bool or not agent_api_unified_url | bool) }}
+
 - name: "agent_api | Publish the agents host"
   ansible.builtin.include_role:
     name: gateway
@@ -133,10 +138,42 @@
     gateway_publish_namespace: "{{ agent_api_namespace }}"
     gateway_publish_host: "{{ agent_api_hostname }}"
     gateway_publish_mode: subdomain
-  when: agent_api_gateway_publish | bool
+  when: _aa_own_host | bool
+
+# Unified-only: remove the agents host's route, policy and listener, and release its grant.
+- name: "agent_api | Drop the agents host (unified URL only)"
+  when: agent_api_gateway_publish | bool and not _aa_own_host | bool
+  block:
+    - name: "agent_api | Remove the agents route's auth exemption"
+      ansible.builtin.include_role:
+        name: gateway
+        tasks_from: route_auth_exempt.yaml
+      vars:
+        gateway_route_name: agent-api
+        gateway_route_namespace: "{{ agent_api_namespace }}"
+        gateway_route_policy_name: agent-api-no-auth
+        gateway_route_state: absent
+
+    - name: "agent_api | Remove the agents route"
+      kubernetes.core.k8s:
+        state: absent
+        api_version: gateway.networking.k8s.io/v1
+        kind: HTTPRoute
+        name: agent-api
+        namespace: "{{ agent_api_namespace }}"
+
+    - name: "agent_api | Unpublish the agents host"
+      ansible.builtin.include_role:
+        name: gateway
+        tasks_from: unpublish.yaml
+      vars:
+        gateway_publish_name: agent-api
+        gateway_publish_namespace: "{{ agent_api_namespace }}"
+        gateway_publish_host: "{{ agent_api_hostname }}"
+        gateway_publish_mode: subdomain
 
 - name: "agent_api | HTTPRoute"
-  when: agent_api_gateway_publish | bool
+  when: _aa_own_host | bool
   kubernetes.core.k8s:
     state: present
     definition:
@@ -162,7 +199,7 @@
 # jwt: the gateway checks the Keycloak JWT (gateway-auth) and agent-api checks it again.
 # litellm_vkey: agent-api is the auth boundary, like LiteLLM.
 - name: "agent_api | Gateway auth for the route"
-  when: agent_api_gateway_publish | bool
+  when: _aa_own_host | bool
   ansible.builtin.include_role:
     name: gateway
     tasks_from: route_auth_exempt.yaml
@@ -180,6 +217,6 @@
 - name: "agent_api | Install complete"
   ansible.builtin.debug:
     msg:
-      - "Agent API: https://{{ agent_api_hostname }}  (auth: {{ agent_api_auth_type }})"
+      - "Agent API: {{ ('https://' ~ agent_api_hostname) if _aa_own_host | bool else 'unified URL only' }}  (auth: {{ agent_api_auth_type }})"
       - "{{ 'Unified URL: https://' ~ agent_api_unified_host ~ ' (models + agents, one key)' if agent_api_unified_url | bool else 'Unified URL: off' }}"
       - "REST: /v1/sandboxes, /v1/memory/kv, /v1/memory/collections   MCP: /mcp"
