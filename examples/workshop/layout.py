@@ -55,8 +55,9 @@ def table(layout: dict[str, Any]) -> list[dict[str, Any]]:
     """One row per replica: where it runs and what it reserved."""
     rows, count = [], {}
     for r in layout["replicas"]:
-        numa = next((n for n, s in layout["nodes"][r["node"]]["numa"].items() if r["cpus"] and r["cpus"][0] in
-                     s["cores"]), "?")
+        # A replica normally sits in one NUMA node; "1+4" means the policy split it across nodes.
+        numa = "+".join(n for n, s in sorted(layout["nodes"][r["node"]]["numa"].items(), key=lambda kv: int(kv[0]))
+                        if set(r["cpus"]) & set(s["cores"])) or "?"
         count[r["model"]] = count.get(r["model"], 0) + 1
         rows.append({"model": r["model"], "replica": count[r["model"]], "node": r["node"], "numa": numa,
                      "cores": len(r["cpus"]), "cpus": ",".join(f"{s}-{s + n - 1}" for s, n in _runs(r["cpus"])),
@@ -77,14 +78,16 @@ def draw_layout(layout: dict[str, Any], node: str | None = None):
         width = len(cores)
         ax.barh(1, width, left=0, height=0.7, color=FREE, edgecolor="white", linewidth=2)
         for r, row in zip(layout["replicas"], rows):
-            if r["node"] != node or row["numa"] != nid:
+            if r["node"] != node:
                 continue
-            for start, n in _runs(r["cpus"]):
+            for start, n in _runs([c for c in r["cpus"] if c in set(cores)]):  # only this NUMA's piece
                 x = start - first
                 bad = r.get("threads_ok") is False
                 ax.barh(1, n, left=x, height=0.7, color=palette[r["model"]], edgecolor="white", linewidth=2,
                         hatch="////" if bad else None)
-                label = f"{r['model']} #{row['replica']} · {n} cores" + ("  ⚠ threads mis-bound" if bad else "")
+                split = "+" in row["numa"]
+                label = (f"{r['model']} #{row['replica']} · {n}" + (f" of {row['cores']} cores (split)" if split else " cores")
+                         + ("  ⚠ threads mis-bound" if bad else ""))
                 if n >= 0.3 * width:
                     ax.text(x + n / 2, 1, label, ha="center", va="center", fontsize=8.5, color=TEXT,
                             bbox={"facecolor": "white", "edgecolor": "none", "pad": 1.5} if bad else None)
