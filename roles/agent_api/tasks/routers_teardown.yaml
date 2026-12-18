@@ -1,0 +1,134 @@
+# Copyright (C) 2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+---
+- name: "agent_api | routers teardown | LiteLLM master key present"
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Secret
+    namespace: "{{ agent_api_broker_namespace }}"
+    name: "{{ agent_api_broker_litellm_secret }}"
+  register: _aa_rt_key
+  no_log: true
+
+- name: "agent_api | routers teardown | Broker installed"
+  kubernetes.core.k8s_info:
+    kind: Deployment
+    namespace: "{{ agent_api_broker_namespace }}"
+    name: router-broker
+  register: _aa_rt_deploy
+
+# One-off Job beside LiteLLM, like agent_tenancy's: deletes every router the broker made.
+- name: "agent_api | routers teardown | Delete the users' routers"
+  when: >-
+    _aa_rt_key.resources | length > 0 and
+    (_aa_rt_deploy.resources | length > 0 or component_action | default('install') == 'teardown')
+  block:
+    - name: "agent_api | routers teardown | Previous Job"
+      kubernetes.core.k8s:
+        state: absent
+        api_version: batch/v1
+        kind: Job
+        namespace: "{{ agent_api_broker_namespace }}"
+        name: router-broker-cleanup
+        delete_options: {propagationPolicy: Foreground}
+        wait: true
+
+    - name: "agent_api | routers teardown | Broker code"
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: router-broker-code
+            namespace: "{{ agent_api_broker_namespace }}"
+          data:
+            router_broker.py: "{{ lookup('ansible.builtin.file', 'router_broker.py') }}"
+
+    - name: "agent_api | routers teardown | Cleanup Job"
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: router-broker-cleanup
+            namespace: "{{ agent_api_broker_namespace }}"
+          spec:
+            backoffLimit: 2   # LiteLLM may still be starting after a restart
+            activeDeadlineSeconds: 300
+            ttlSecondsAfterFinished: 600
+            template:
+              metadata:
+                labels: {app.kubernetes.io/name: router-broker-cleanup}
+              spec:
+                restartPolicy: Never
+                automountServiceAccountToken: false
+                enableServiceLinks: false
+                securityContext:
+                  runAsNonRoot: true
+                  runAsUser: 65532
+                  runAsGroup: 65532
+                  seccompProfile: {type: RuntimeDefault}
+                containers:
+                  - name: cleanup
+                    image: "{{ agent_api_image }}"
+                    command: ["python3", "-I", "-u", "/app/router_broker.py", "cleanup"]
+                    env:
+                      - {name: LITELLM_URL, value: "{{ agent_api_litellm_url }}"}
+                      - name: LITELLM_MASTER_KEY
+                        valueFrom:
+                          secretKeyRef: {name: "{{ agent_api_broker_litellm_secret }}", key: master_key}
+                    resources: "{{ agent_api_broker_resources }}"
+                    securityContext:
+                      allowPrivilegeEscalation: false
+                      readOnlyRootFilesystem: true
+                      capabilities: {drop: [ALL]}
+                    volumeMounts:
+                      - {name: code, mountPath: /app, readOnly: true}
+                volumes:
+                  - name: code
+                    configMap: {name: router-broker-code}
+
+    - name: "agent_api | routers teardown | Wait for the Job"
+      kubernetes.core.k8s_info:
+        api_version: batch/v1
+        kind: Job
+        namespace: "{{ agent_api_broker_namespace }}"
+        name: router-broker-cleanup
+      register: _aa_rt_job
+      until: >-
+        (_aa_rt_job.resources[0].status.succeeded | default(0)) > 0 or
+        (_aa_rt_job.resources[0].status.failed | default(0)) > 2
+      retries: 60
+      delay: 5
+      when: not ansible_check_mode
+
+    - name: "agent_api | routers teardown | Job result"
+      ansible.builtin.assert:
+        that: (_aa_rt_job.resources[0].status.succeeded | default(0)) > 0
+        fail_msg: >-
+          Deleting the users' routers failed; see the logs of Job
+          {{ agent_api_broker_namespace }}/router-broker-cleanup.
+        quiet: true
+      when: not ansible_check_mode
+
+- name: "agent_api | routers teardown | Broker objects"
+  kubernetes.core.k8s:
+    state: absent
+    api_version: "{{ item.api }}"
+    kind: "{{ item.kind }}"
+    namespace: "{{ item.ns }}"
+    name: "{{ item.name }}"
+  loop:
+    - {api: apps/v1, kind: Deployment, ns: "{{ agent_api_broker_namespace }}", name: router-broker}
+    - {api: v1, kind: Service, ns: "{{ agent_api_broker_namespace }}", name: router-broker}
+    - {api: v1, kind: ServiceAccount, ns: "{{ agent_api_broker_namespace }}", name: router-broker}
+    - {api: v1, kind: ConfigMap, ns: "{{ agent_api_broker_namespace }}", name: router-broker-code}
+    - {api: v1, kind: Secret, ns: "{{ agent_api_broker_namespace }}", name: router-broker}
+    - {api: v1, kind: Secret, ns: "{{ agent_api_namespace }}", name: agent-api-broker}
+    - {api: networking.k8s.io/v1, kind: NetworkPolicy, ns: "{{ agent_api_broker_namespace }}", name: router-broker}
+    - {api: security.istio.io/v1, kind: AuthorizationPolicy, ns: "{{ agent_api_broker_namespace }}", name: router-broker-callers}
+  loop_control:
+    label: "{{ item.ns }}/{{ item.kind }}/{{ item.name }}"
+  failed_when: false   # the CRD or namespace may already be gone

@@ -79,6 +79,25 @@
         REDIS_PASSWORD: "{{ _aa_redis.resources[0].data.REDIS_PASSWORD }}"
   no_log: true
 
+- name: "agent_api | LiteLLM namespace for the router broker"
+  kubernetes.core.k8s_info:
+    kind: Namespace
+    name: "{{ agent_api_broker_namespace }}"
+  register: _aa_broker_ns
+  when: agent_api_routers_enabled | bool
+
+- name: "agent_api | Routers on"
+  ansible.builtin.set_fact:
+    _aa_routers: "{{ agent_api_routers_enabled | bool and (_aa_broker_ns.resources | default([]) | length > 0) }}"
+
+- name: "agent_api | Routers need LiteLLM"
+  ansible.builtin.debug:
+    msg: "NOTICE: namespace {{ agent_api_broker_namespace }} not found; /v1/routers stays off."
+  when: agent_api_routers_enabled | bool and not _aa_routers | bool
+
+- name: "agent_api | Router broker"
+  ansible.builtin.include_tasks: "{{ 'routers.yaml' if _aa_routers | bool else 'routers_teardown.yaml' }}"
+
 - name: "agent_api | Code"
   kubernetes.core.k8s:
     state: present
@@ -219,4 +238,4 @@
     msg:
       - "Agent API: {{ ('https://' ~ agent_api_hostname) if _aa_own_host | bool else 'unified URL only' }}  (auth: {{ agent_api_auth_type }})"
       - "{{ 'Unified URL: https://' ~ agent_api_unified_host ~ ' (models + agents, one key)' if agent_api_unified_url | bool else 'Unified URL: off' }}"
-      - "REST: /v1/sandboxes, /v1/memory/kv, /v1/memory/collections   MCP: /mcp"
+      - "REST: /v1/sandboxes, /v1/memory/kv, /v1/memory/collections{{ ', /v1/routers' if _aa_routers | bool else '' }}   MCP: /mcp"

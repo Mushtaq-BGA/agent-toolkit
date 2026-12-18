@@ -74,6 +74,8 @@ agent_api_lockdown: true
 agent_api_router_extra_namespaces: []
 agent_api_redis_extra_namespaces: []
 agent_api_pgvector_allowed_namespaces: []
+# Self-service complexity routers at /v1/routers (broker beside LiteLLM holds the admin key).
+agent_api_routers_enabled: true
 
 # --- Workshop tenants (off by default) ---
 # install agent_tenancy creates <prefix>01..NN with one credential each; teardown removes them.

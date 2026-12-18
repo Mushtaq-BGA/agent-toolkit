@@ -27,6 +27,27 @@
   failed_when: _aa_val_pol.resources | length == 0
   when: istio_enabled | default(false) | bool
 
+- name: "agent_api | validate | Router broker ready"
+  kubernetes.core.k8s_info:
+    kind: Deployment
+    namespace: "{{ agent_api_broker_namespace }}"
+    name: router-broker
+  register: _aa_val_broker
+  failed_when: >-
+    _aa_val_broker.resources | length == 0 or
+    (_aa_val_broker.resources[0].status.readyReplicas | default(0)) < 1
+  when: agent_api_routers_enabled | bool
+
+- name: "agent_api | validate | Router broker mesh policy"
+  kubernetes.core.k8s_info:
+    api_version: security.istio.io/v1
+    kind: AuthorizationPolicy
+    namespace: "{{ agent_api_broker_namespace }}"
+    name: router-broker-callers
+  register: _aa_val_broker_pol
+  failed_when: _aa_val_broker_pol.resources | length == 0
+  when: agent_api_routers_enabled | bool and istio_enabled | default(false) | bool
+
 - name: "agent_api | validate | Does the agents host resolve"
   ansible.builtin.getent:
     database: ahostsv4

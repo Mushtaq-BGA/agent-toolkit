@@ -40,6 +40,8 @@ SANDBOX_ID_RE = re.compile(r"^u-[0-9a-f]{10}-[a-z0-9]{8}$")
 KV_KEY_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 COLLECTION_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
 DOC_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+MODEL_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,128}$")
+ROUTER_TIERS = ("SIMPLE", "MEDIUM", "COMPLEX", "REASONING")
 
 OWNER_LABEL = "agent-api.intel.com/owner"
 PURPOSE_LABEL = "agent-api.intel.com/purpose"
@@ -88,6 +90,8 @@ class Settings:
     max_dim: int
     auth_cache_ttl: int
     ready_timeout: int
+    broker_url: str = ""
+    broker_token: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -121,6 +125,8 @@ class Settings:
             max_dim=_env_int("MAX_VECTOR_DIM", 4096),
             auth_cache_ttl=_env_int("AUTH_CACHE_TTL", 60),
             ready_timeout=_env_int("SANDBOX_READY_TIMEOUT", 60),
+            broker_url=os.environ.get("ROUTER_BROKER_URL", "").rstrip("/"),
+            broker_token=os.environ.get("ROUTER_BROKER_TOKEN", ""),
         )
 
 
@@ -651,6 +657,51 @@ class Memory:
         return sorted(_text(c) for c in self.r.call("SMEMBERS", f"{self._base(ident)}:collections") or [])
 
 
+# ── Complexity routers (via the router broker) ─────────────────────────────────
+
+
+def router_body(body: Any) -> dict[str, Any]:
+    """Shape check before the broker sees it: {tiers: {SIMPLE..REASONING}, default?}."""
+    if not isinstance(body, dict) or set(body) - {"tiers", "default"}:
+        raise ApiError(400, "send {tiers: {SIMPLE, MEDIUM, COMPLEX, REASONING}, default?} only")
+    tiers = body.get("tiers")
+    if not isinstance(tiers, dict) or set(tiers) != set(ROUTER_TIERS):
+        raise ApiError(400, f"tiers must have exactly {', '.join(ROUTER_TIERS)}")
+    names = list(tiers.values()) + ([body["default"]] if "default" in body else [])
+    if not all(isinstance(n, str) and MODEL_RE.match(n) for n in names):
+        raise ApiError(400, "each tier and the default must be a model name")
+    return body
+
+
+class Routers:
+    """Forwards to the broker, which alone holds the LiteLLM admin key; the owner is the caller."""
+
+    def __init__(self, settings: Settings, fetch=http_json):
+        self.s = settings
+        self._fetch = fetch
+
+    def call(self, method: str, ident: Identity, body: Any = None) -> tuple[int, Any]:
+        if not self.s.broker_url:
+            raise ApiError(404, "routers are not enabled")
+        if method in ("POST", "PUT"):
+            body = router_body(body)
+        headers = {"Authorization": f"Bearer {self.s.broker_token}", "X-Router-Owner": ident.user}
+        try:
+            status, resp = self._fetch(method, f"{self.s.broker_url}/routers/{quote(ident.user, safe='')}",
+                                       headers, body if method in ("POST", "PUT") else None, timeout=60)
+        except OSError:
+            raise ApiError(502, "router service unreachable") from None
+        if status in (200, 201) and isinstance(resp, dict):
+            return status, {k: resp.get(k) for k in ("name", "tiers", "default")}
+        if status == 204:
+            return 204, None
+        # Broker errors are written for users; anything else (auth, 5xx) stays generic.
+        if status in (400, 404, 409) and isinstance(resp, dict) and isinstance(resp.get("error"), str):
+            raise ApiError(status, resp["error"][:300])
+        LOG.warning("router broker answered HTTP %s", status)
+        raise ApiError(502, "router service failed")
+
+
 # ── MCP (streamable HTTP, JSON responses) ──────────────────────────────────────
 
 MCP_PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
@@ -737,8 +788,10 @@ def _rpc_error(mid: Any, code: int, message: str) -> dict[str, Any]:
 
 
 class App:
-    def __init__(self, settings: Settings, auth: Authenticator, sandboxes: Sandboxes, memory: Memory):
+    def __init__(self, settings: Settings, auth: Authenticator, sandboxes: Sandboxes, memory: Memory,
+                 routers: Routers | None = None):
         self.s = settings
+        self.routers = routers or Routers(settings)
         self.auth = auth
         self.sbx = sandboxes
         self.mem = memory
@@ -763,7 +816,15 @@ class App:
             return self._kv(method, parts[3:], ident, body)
         if parts[:3] == ["v1", "memory", "collections"]:
             return self._vectors(method, parts[3:], ident, body)
+        if parts[:2] == ["v1", "routers"]:
+            return self._routers(method, parts[2:], ident, body)
         raise ApiError(404, "not found")
+
+    def _routers(self, method: str, rest: list[str], ident: Identity, body: Any) -> tuple[int, Any]:
+        # One router per user, so there is no id in the path: it is always the caller's own.
+        if rest or method not in ("GET", "POST", "PUT", "DELETE"):
+            raise ApiError(404, "not found")
+        return self.routers.call(method, ident, body)
 
     def _sandboxes(self, method: str, rest: list[str], ident: Identity, body: Any) -> tuple[int, Any]:
         if not rest and method == "GET":

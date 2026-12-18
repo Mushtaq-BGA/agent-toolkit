@@ -30,6 +30,7 @@ agent_api_unified_matches:
   - path: {type: PathPrefix, value: /v1/sandboxes}
   - path: {type: PathPrefix, value: /v1/memory}
   - path: {type: Exact, value: /v1/whoami}
+  - path: {type: PathPrefix, value: /v1/routers}
   - path: {type: Exact, value: /mcp}
 
 # litellm_vkey: keys must carry user_id and metadata.<flag> = true to reach agent services.
@@ -72,3 +73,18 @@ agent_api_router_extra_namespaces: []
 agent_api_redis_extra_namespaces: []
 agent_api_pgvector_allowed_namespaces: []
 agent_api_pgvector_namespace: "{{ pgvector_namespace | default('pgvector') }}"
+
+# Self-service complexity routers (/v1/routers): a broker beside LiteLLM holds the admin key,
+# agent-api only names the caller. Teardown (or turning this off) deletes every router it made.
+agent_api_routers_enabled: true
+agent_api_broker_namespace: "{{ litellm_namespace | default('litellm') }}"
+agent_api_broker_litellm_secret: "litellm-master-key"   # Secret with key master_key
+# Never offered as tier targets; routers, embedding and rerank models are refused anyway.
+agent_api_broker_excluded_models:
+  - "hybrid-router"
+  - "{{ guardrail_model | default('qwen3guard') }}"
+  - "{{ vllm_sr_litellm_model_name | default('vllm-sr/auto') }}"
+agent_api_broker_resources:
+  requests: {cpu: 50m, memory: 64Mi}
+  limits: {cpu: 500m, memory: 128Mi}
+agent_api_mesh_trust_domain: "cluster.local"   # SPIFFE trust domain in the broker's mesh policy

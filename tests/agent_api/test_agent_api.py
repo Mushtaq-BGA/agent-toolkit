@@ -419,5 +419,62 @@ class McpTest(unittest.TestCase):
         self.assertTrue(err["result"]["isError"])
 
 
+class RoutersRouteTest(unittest.TestCase):
+    S = replace(BASE, broker_url="http://broker:8080", broker_token="tok")
+    CONF = {"tiers": {"SIMPLE": "a", "MEDIUM": "b", "COMPLEX": "c", "REASONING": "d"}}
+
+    def app(self, *answers, settings=None):
+        self.fetch = Fetch(*answers)
+        s = settings or self.S
+        return api.App(s, None, None, None, api.Routers(s, fetch=self.fetch))
+
+    def test_forwards_owner_and_trims_reply(self):
+        reply = {"name": "router-a-b", "tiers": self.CONF["tiers"], "default": "b", "extra": "x"}
+        app = self.app((201, reply))
+        status, body = app.route("POST", "/v1/routers", {}, api.Identity("a@b"), self.CONF)
+        self.assertEqual((status, body), (201, {"name": "router-a-b", "tiers": self.CONF["tiers"], "default": "b"}))
+        method, url, headers, sent = self.fetch.calls[0]
+        self.assertEqual(url, "http://broker:8080/routers/a%40b")
+        self.assertEqual(headers, {"Authorization": "Bearer tok", "X-Router-Owner": "a@b"})
+        self.assertEqual(sent, self.CONF)
+
+    def test_get_and_delete_send_no_body(self):
+        app = self.app((200, {"name": "r", "tiers": {}, "default": "a"}), (204, None))
+        self.assertEqual(app.route("GET", "/v1/routers", {}, ALICE, {"x": 1})[0], 200)
+        self.assertEqual(app.route("DELETE", "/v1/routers", {}, ALICE, None), (204, None))
+        self.assertEqual([c[3] for c in self.fetch.calls], [None, None])
+
+    def test_bad_bodies_never_reach_the_broker(self):
+        bad = [None, [], {"tiers": {"SIMPLE": "a"}}, dict(self.CONF, owner="bob"),
+               {"tiers": dict(self.CONF["tiers"], SIMPLE="a b")}, dict(self.CONF, default=5)]
+        for body in bad:
+            with self.subTest(body=body):
+                app = self.app()
+                with self.assertRaises(api.ApiError) as ctx:
+                    app.route("PUT", "/v1/routers", {}, ALICE, body)
+                self.assertEqual(ctx.exception.status, 400)
+                self.assertEqual(self.fetch.calls, [])
+
+    def test_paths_and_disabled(self):
+        for method, path in (("GET", "/v1/routers/bob"), ("PATCH", "/v1/routers")):
+            with self.subTest(path=path), self.assertRaises(api.ApiError) as ctx:
+                self.app().route(method, path, {}, ALICE, None)
+            self.assertEqual(ctx.exception.status, 404)
+        with self.assertRaises(api.ApiError) as ctx:
+            self.app(settings=BASE).route("GET", "/v1/routers", {}, ALICE, None)
+        self.assertEqual(ctx.exception.status, 404)
+
+    def test_broker_errors(self):
+        cases = [((409, {"error": "you already have a router"}), 409, "you already have a router"),
+                 ((400, {"error": "model 'x' does not exist"}), 400, "model 'x' does not exist"),
+                 ((401, {"error": "unauthorized"}), 502, "router service failed"),
+                 ((500, None), 502, "router service failed"),
+                 (OSError("refused"), 502, "router service unreachable")]
+        for answer, status, msg in cases:
+            with self.subTest(answer=answer), self.assertRaises(api.ApiError) as ctx:
+                self.app(answer).route("POST", "/v1/routers", {}, ALICE, self.CONF)
+            self.assertEqual((ctx.exception.status, ctx.exception.message), (status, msg))
+
+
 if __name__ == "__main__":
     unittest.main()

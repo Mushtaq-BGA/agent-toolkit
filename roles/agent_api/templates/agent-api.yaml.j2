@@ -18,7 +18,7 @@ spec:
       annotations:
         # Roll the pods when the code or settings change.
         checksum/code: "{{ lookup('ansible.builtin.file', 'agent_api.py') | hash('sha256') }}"
-        checksum/config: "{{ (agent_api_auth_type ~ agent_api_limits | to_json ~ agent_api_jwt_issuer ~ agent_api_required_group) | hash('sha256') }}"
+        checksum/config: "{{ (agent_api_auth_type ~ agent_api_limits | to_json ~ agent_api_jwt_issuer ~ agent_api_required_group ~ _aa_routers) | hash('sha256') }}"
     spec:
       serviceAccountName: agent-api
       securityContext:
@@ -49,6 +49,12 @@ spec:
             - name: REDIS_PASSWORD
               valueFrom:
                 secretKeyRef: {name: agent-api-redis, key: REDIS_PASSWORD}
+{% if _aa_routers | bool %}
+            - {name: ROUTER_BROKER_URL, value: "http://router-broker.{{ agent_api_broker_namespace }}.svc.cluster.local:8080"}
+            - name: ROUTER_BROKER_TOKEN
+              valueFrom:
+                secretKeyRef: {name: agent-api-broker, key: ROUTER_BROKER_TOKEN}
+{% endif %}
 {% for k, v in agent_api_limits.items() %}
             - {name: {{ k }}, value: "{{ v }}"}
 {% endfor %}

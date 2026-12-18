@@ -1,0 +1,74 @@
+# Copyright (C) 2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+---
+# Router broker beside LiteLLM: it alone reads the master key; agent-api holds only a broker token.
+- name: "agent_api | routers | Existing broker token"
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Secret
+    namespace: "{{ agent_api_broker_namespace }}"
+    name: router-broker
+  register: _aa_broker_secret
+  no_log: true
+
+- name: "agent_api | routers | Broker token"
+  ansible.builtin.set_fact:
+    _aa_broker_token: >-
+      {{ (_aa_broker_secret.resources[0].data.BROKER_TOKEN | b64decode)
+         if _aa_broker_secret.resources | length > 0
+         else lookup('ansible.builtin.password', '/dev/null', length=48, chars=['ascii_letters', 'digits']) }}
+  no_log: true
+
+- name: "agent_api | routers | Token for the broker and agent-api"
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      - apiVersion: v1
+        kind: Secret
+        type: Opaque
+        metadata:
+          name: router-broker
+          namespace: "{{ agent_api_broker_namespace }}"
+        stringData:
+          BROKER_TOKEN: "{{ _aa_broker_token }}"
+      - apiVersion: v1
+        kind: Secret
+        type: Opaque
+        metadata:
+          name: agent-api-broker
+          namespace: "{{ agent_api_namespace }}"
+        stringData:
+          ROUTER_BROKER_TOKEN: "{{ _aa_broker_token }}"
+  no_log: true
+
+- name: "agent_api | routers | Broker code"
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: router-broker-code
+        namespace: "{{ agent_api_broker_namespace }}"
+      data:
+        router_broker.py: "{{ lookup('ansible.builtin.file', 'router_broker.py') }}"
+
+- name: "agent_api | routers | Broker Deployment, Service and policies"
+  kubernetes.core.k8s:
+    state: present
+    apply: true
+    definition: "{{ lookup('ansible.builtin.template', 'router-broker.yaml.j2') | from_yaml_all | list }}"
+
+- name: "agent_api | routers | Wait for the broker"
+  kubernetes.core.k8s_info:
+    kind: Deployment
+    namespace: "{{ agent_api_broker_namespace }}"
+    name: router-broker
+  register: _aa_broker_deploy
+  until: >-
+    _aa_broker_deploy.resources | length > 0 and
+    (_aa_broker_deploy.resources[0].status.updatedReplicas | default(0)) == 1 and
+    (_aa_broker_deploy.resources[0].status.readyReplicas | default(0)) == 1
+  retries: 60
+  delay: 5
+  when: not ansible_check_mode

@@ -16,6 +16,10 @@
   vars:
     _aa_unified_state: absent
 
+# Before the namespace goes: the broker token Secret lives there too.
+- name: "agent_api | teardown | Router broker and the users' routers"
+  ansible.builtin.include_tasks: routers_teardown.yaml
+
 - name: "agent_api | teardown | Users' sandboxes"
   kubernetes.core.k8s:
     state: absent
