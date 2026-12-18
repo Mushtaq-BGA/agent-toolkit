@@ -66,6 +66,24 @@
               request: "{{ agent_api_route_timeout }}"
   when: _aa_unified_ns.resources | length > 0
 
+# Envoy must drop idle upstream connections before agent-api does (IDLE_TIMEOUT), or reuse races give 503s.
+- name: "agent_api | unified | Upstream timeouts for the route"
+  kubernetes.core.k8s:
+    state: "{{ _aa_unified_state }}"
+    definition:
+      apiVersion: gateway.envoyproxy.io/v1alpha1
+      kind: BackendTrafficPolicy
+      metadata:
+        name: agent-api-unified-timeouts
+        namespace: "{{ agent_api_unified_namespace }}"
+      spec:
+        targetRefs:
+          - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: agent-api-unified}
+        timeout:
+          http:
+            connectionIdleTimeout: "{{ agent_api_upstream_idle_timeout }}"
+  when: _aa_unified_ns.resources | length > 0
+
 # Same auth stance as the agents host: in litellm_vkey mode agent-api checks the key itself.
 - name: "agent_api | unified | Gateway auth for the route"
   ansible.builtin.include_role:
