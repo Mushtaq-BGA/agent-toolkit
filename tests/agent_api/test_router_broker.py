@@ -96,6 +96,26 @@ class BrokerTest(unittest.TestCase):
             self.b.get("bob")
         self.assertEqual(ctx.exception.status, 404)
 
+    def test_create_saved_despite_error_reply(self):
+        # LiteLLM can save the model yet answer 500 when concurrent writes race its reload.
+        real = self.ll.__call__
+
+        def flaky(method, url, headers=None, body=None, timeout=15):
+            status, resp = real(method, url, headers, body, timeout)
+            return (500, None) if url.endswith("/model/new") else (status, resp)
+        self.b._fetch = flaky
+        self.assertEqual(self.b.create("alice", {"tiers": TIERS})["name"], "router-alice")
+
+    def test_create_not_saved_is_502(self):
+        real = self.ll.__call__
+
+        def broken(method, url, headers=None, body=None, timeout=15):
+            return (500, None) if url.endswith("/model/new") else real(method, url, headers, body, timeout)
+        self.b._fetch = broken
+        with self.assertRaises(rb.ApiError) as ctx:
+            self.b.create("alice", {"tiers": TIERS})
+        self.assertEqual(ctx.exception.status, 502)
+
     def test_name_collision_is_refused(self):
         self.b.create("a.b", {"tiers": TIERS})
         with self.assertRaises(rb.ApiError) as ctx:

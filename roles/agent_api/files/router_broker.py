@@ -193,6 +193,8 @@ class Broker:
         self._owner_locks: dict[str, threading.Lock] = {}
         self._names = threading.Lock()
         self._pending: set[str] = set()
+        # LiteLLM reloads its router per model write; concurrent writes leave models saved but not live.
+        self._writes = threading.Lock()
 
     @contextmanager
     def _owner(self, owner: str) -> Iterator[None]:
@@ -204,6 +206,10 @@ class Broker:
             yield
         finally:
             lock.release()
+
+    def _write(self, method: str, path: str, body: Any = None) -> tuple[int, Any]:
+        with self._writes:
+            return self._call(method, path, body)
 
     def _call(self, method: str, path: str, body: Any = None) -> tuple[int, Any]:
         try:
@@ -260,7 +266,7 @@ class Broker:
                 "complexity_router_config": {"tiers": tiers, "max_tokens_from_tier_model": False},
                 "complexity_router_default_model": default}
 
-    def _settle(self, done: Callable[[list[dict[str, Any]]], bool], after: int | None = None) -> None:
+    def _settle(self, done: Callable[[list[dict[str, Any]]], bool], after: int | None = None) -> bool:
         # Each LiteLLM worker syncs DB models on its own; several matching reads in a row
         # mean the workers agree, so the caller's next GET or chat sees this write.
         after = self.cache.started if after is None else after
@@ -269,9 +275,10 @@ class Broker:
             models, after = self.cache.get(after=after)
             streak = streak + 1 if done(models) else 0
             if streak >= self.s.settle_reads:
-                return
+                return True
             self._sleep(0.5)
         LOG.warning("model list did not settle in %ss", self.s.settle_timeout)
+        return False
 
     def get(self, owner: str) -> dict[str, Any]:
         mine = self._owned(self._recent(), owner)
@@ -292,12 +299,15 @@ class Broker:
                 self.check_targets(models, {*tiers.values(), default})
                 self._pending.add(name)
             try:
-                status, resp = self._call("POST", "/model/new", {
+                status, resp = self._write("POST", "/model/new", {
                     "model_name": name, "litellm_params": self._params(tiers, default),
                     "model_info": {"owner": owner, "managed_by": MANAGED_BY}})
-                if status != 200 or not isinstance(resp, dict) or not resp.get("model_id"):
+                ok = status == 200 and isinstance(resp, dict) and resp.get("model_id")
+                # A failed reply can still mean the model was saved; trust the model list.
+                if not self._settle(lambda ms: bool(self._owned(ms, owner))) and not ok:
                     raise ApiError(502, f"router create failed (HTTP {status})")
-                self._settle(lambda ms: bool(self._owned(ms, owner)))
+                if not ok:
+                    LOG.warning("router create for %s answered HTTP %s but the router exists", owner, status)
             finally:
                 with self._names:
                     self._pending.discard(name)
@@ -316,7 +326,7 @@ class Broker:
             if not isinstance(mid, str) or not re.match(r"^[A-Za-z0-9-]{1,128}$", mid):
                 raise ApiError(502, "router has no usable id")
             # PATCH keeps model_info (the owner) and the name; delete+create would not be atomic.
-            status, _ = self._call("PATCH", f"/model/{quote(mid, safe='')}/update",
+            status, _ = self._write("PATCH", f"/model/{quote(mid, safe='')}/update",
                                    {"litellm_params": self._params(tiers, default)})
             if status != 200:
                 raise ApiError(502, f"router update failed (HTTP {status})")
@@ -337,7 +347,7 @@ class Broker:
 
     def _delete_model(self, m: dict[str, Any]) -> None:
         mid = (m.get("model_info") or {}).get("id")
-        status, _ = self._call("POST", "/model/delete", {"id": mid})
+        status, _ = self._write("POST", "/model/delete", {"id": mid})
         if status != 200:
             raise ApiError(502, f"router delete failed (HTTP {status})")
 
