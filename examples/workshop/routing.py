@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
@@ -70,8 +71,9 @@ def cost_tag(prices: dict[str, dict[str, Any]], model: str) -> str:
     return "paid API" if (info.get("input") or info.get("output")) else "self-hosted, free"
 
 
-def send(client: Any, model: str, label: str, prompt: str, prices: dict, max_tokens: int = 150) -> Result:
-    """One non-streaming, uncached call; cost from x-litellm-response-cost, else tokens x price."""
+def send(client: Any, model: str, label: str, prompt: str, prices: dict, max_tokens: int = 64) -> Result:
+    """One non-streaming, uncached call; cost from x-litellm-response-cost, else tokens x price.
+    64 tokens is enough to compare costs: the router picks the model from the prompt, not the answer."""
     t0 = time.perf_counter()
     raw = client.chat.completions.with_raw_response.create(
         model=model, messages=[{"role": "user", "content": prompt}], max_tokens=max_tokens, extra_body=NO_CACHE)
@@ -193,19 +195,26 @@ class RouteRace:
 
 
 def run(client: Any, model: str, prices: dict, lanes: list[str], steps=AGENT_STEPS,
-        title: str | None = None, animate: bool = True) -> list[Result]:
+        title: str | None = None, animate: bool = True, max_tokens: int = 24, workers: int = 4) -> list[Result]:
     """Send every step to `model`; animate when asked, else print one line per step."""
-    race = RouteRace(lanes, prices, title or f"model={model}", name=model) if animate else None
+    race = RouteRace(lanes, prices, title or f"model={model}", name=model, frames=3) if animate else None
     results = []
-    for label, prompt in steps:
-        if race:
-            race.waiting(label)
-        r = send(client, model, label, prompt, prices)
-        results.append(r)
-        if race:
-            race.add(r)
-        else:
-            print(f"{label:10} -> {r.served:15} {r.seconds:5.1f}s  {micro(r.cost)}")
+    # A few in flight: later steps are answered while earlier ones are drawn.
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(send, client, model, label, prompt, prices, max_tokens) for label, prompt in steps]
+        for (label, _), fut in zip(steps, futures):
+            if race:
+                race.waiting(label)
+            try:
+                r = fut.result()
+            except Exception as err:  # one failed step should not lose the whole race
+                print(f"{label}: failed ({type(err).__name__}: {str(err)[:160]}); skipped")
+                continue
+            results.append(r)
+            if race:
+                race.add(r)
+            else:
+                print(f"{label:10} -> {r.served:15} {r.seconds:5.1f}s")
     return results
 
 
