@@ -1,0 +1,14 @@
+openai>=2.0
+openai-agents>=0.27
+langchain>=1.0
+langchain-openai>=1.0
+langgraph>=1.0
+langchain-mcp-adapters>=0.3
+mcp>=1.25
+crewai>=1.6
+crewai-tools[mcp]>=1.6
+httpx>=0.28
+certifi
+jupyterlab
+matplotlib>=3.8
+kubernetes>=31  # admin/snapshot_layout.py only
