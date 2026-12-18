@@ -42,6 +42,32 @@ AGENT_STEPS = [
 ]
 
 
+def short(text: str, n: int) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= n else text[: n - 1].rstrip() + "…"
+
+
+MAX_PROMPTS = 20  # keeps the animation readable and the run under a minute
+
+
+def steps_from(prompts: list) -> list[tuple[str, str]]:
+    """Plain strings or (label, prompt) pairs -> unique (label, prompt) steps; a string is labelled by its start."""
+    steps, seen = [], set()
+    for p in prompts[:MAX_PROMPTS]:
+        label, text = p if isinstance(p, (tuple, list)) else (short(str(p), 18), p)
+        label, text = str(label).strip() or "prompt", str(text).strip()
+        if not text:
+            continue
+        base, n = label, 2
+        while label in seen:  # labels key the comparison in section 7
+            label, n = f"{base} {n}", n + 1
+        seen.add(label)
+        steps.append((label, text))
+    if len(prompts) > MAX_PROMPTS:
+        print(f"using the first {MAX_PROMPTS} of {len(prompts)} prompts")
+    return steps
+
+
 @dataclass
 class Result:
     label: str
@@ -154,6 +180,8 @@ class RouteRace:
         for k, lb in enumerate(queued[:11]):
             ax.text(1.2, 0.85 - k * 0.07, lb, ha="center", va="center", fontsize=8.5, color=INK,
                     bbox={"boxstyle": "round,pad=0.3", "fc": "white", "ec": GRID})
+        if len(queued) > 11:
+            ax.text(1.2, 0.85 - 11 * 0.07, f"+{len(queued) - 11} more", ha="center", va="center", fontsize=8, color=INK_2)
         ax.annotate("", (bar_l, self.MID), (self.QX, self.MID),
                     arrowprops={"arrowstyle": "-|>", "color": GRID, "lw": 1.5})
         # Middle: the router bar.
@@ -176,7 +204,7 @@ class RouteRace:
             ax.text(self.BOX_X + 0.15, y + 0.06, m, va="center", color=INK, fontsize=10, weight="bold")
             ax.text(self.BOX_X + 0.15, y, f"{len(mine)} request{'' if len(mine) == 1 else 's'} · {cost_tag(self.prices, m)}",
                     va="center", color=INK_2, fontsize=8)
-            ax.text(self.BOX_X + 0.15, y - 0.06, ", ".join(mine[-3:]), va="center", color=INK, fontsize=7.5)
+            ax.text(self.BOX_X + 0.15, y - 0.06, short(", ".join(mine[-3:]), 40), va="center", color=INK, fontsize=7.5)
         if moving:
             label, x, y = moving
             col = self.color.get(active, INK_2) if active else INK_2
