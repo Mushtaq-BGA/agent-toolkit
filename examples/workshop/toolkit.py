@@ -76,7 +76,9 @@ def strip_think(text: str | None) -> str:
 
 
 class ToolkitError(RuntimeError):
-    pass
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 class Toolkit:
@@ -95,6 +97,7 @@ class Toolkit:
         self.ssl = ssl.create_default_context(cafile=self.ca_file or certifi.where())
         self._headers = {"Authorization": f"Bearer {self.api_key}"}
         self.http = httpx.Client(base_url=self.agent_url, headers=self._headers, verify=self.ssl, timeout=180)
+        self.llm = httpx.Client(base_url=self.base_url, headers=self._headers, verify=self.ssl, timeout=180)
         self._models: list[str] | None = None
 
     def __repr__(self) -> str:
@@ -140,20 +143,81 @@ class Toolkit:
                     return name
         raise ToolkitError(f"no {kind} model deployed; available: {names}")
 
+    def model_info(self) -> dict[str, dict[str, Any]]:
+        """Per model: type (chat, router, embedding, guard) and notional $ per token (None when unpriced)."""
+        out = {}
+        for item in self._call("GET", "/v1/model/info", client=self.llm)["data"]:
+            name, info = item["model_name"], item.get("model_info") or {}
+            params = item.get("litellm_params") or {}
+            if info.get("mode") == "embedding":
+                kind = "embedding"
+            elif "guard" in name:
+                kind = "guard"
+            elif "router" in name or any("router" in k for k in params):
+                kind = "router"
+            else:
+                kind = "chat"
+            out[name] = {"type": kind, "input": info.get("input_cost_per_token"),
+                         "output": info.get("output_cost_per_token")}
+        return dict(sorted(out.items()))
+
+    def chat_models(self) -> list[str]:
+        """Plain chat models (router targets), cheapest first."""
+        info = self.model_info()
+        chat = [n for n, i in info.items() if i["type"] == "chat"]
+        return sorted(chat, key=lambda n: (info[n]["output"] or 0, n))
+
+    def key_info(self) -> dict[str, Any]:
+        """Spend and budget of your key; spend lags real calls by up to a minute."""
+        info = self._call("GET", "/key/info", client=self.llm)["info"]
+        return {k: info.get(k) for k in ("key_alias", "spend", "max_budget", "budget_duration", "budget_reset_at", "model_spend")}
+
+    # ── Your own router (Agent API; complexity tiers -> models) ────────────────
+
+    @staticmethod
+    def _router_body(tiers: dict[str, str], default: str | None) -> dict[str, Any]:
+        body: dict[str, Any] = {"tiers": {k.upper(): v for k, v in tiers.items()}}
+        if default:
+            body["default"] = default
+        return body
+
+    def create_router(self, default: str | None = None, **tiers: str) -> dict[str, Any]:
+        """create_router(SIMPLE=m, MEDIUM=m, COMPLEX=m, REASONING=m); call it with model=<returned name>."""
+        return self._call("POST", "/v1/routers", json=self._router_body(tiers, default))
+
+    def update_router(self, default: str | None = None, **tiers: str) -> dict[str, Any]:
+        return self._call("PUT", "/v1/routers", json=self._router_body(tiers, default))
+
+    def router(self) -> dict[str, Any] | None:
+        """Your router, or None if you have none (or the platform has no router API)."""
+        try:
+            return self._call("GET", "/v1/routers")
+        except ToolkitError as err:
+            if err.status == 404:
+                return None
+            raise
+
+    def delete_router(self) -> None:
+        try:
+            self._call("DELETE", "/v1/routers")
+        except ToolkitError as err:
+            if err.status not in (404, 405):
+                raise
+
     def embed(self, texts: list[str], model: str | None = None) -> list[list[float]]:
         resp = self.openai().embeddings.create(model=model or self.model("embed"), input=texts)
         return [d.embedding for d in resp.data]
 
     # ── Agent API (sandboxes, memory, MCP) ─────────────────────────────────────
 
-    def _call(self, method: str, path: str, **kw: Any) -> Any:
-        resp = self.http.request(method, path, **kw)
+    def _call(self, method: str, path: str, client: httpx.Client | None = None, **kw: Any) -> Any:
+        resp = (client or self.http).request(method, path, **kw)
         if resp.status_code >= 400:
             try:
                 msg = resp.json().get("error", resp.text)
             except ValueError:
                 msg = resp.text
-            raise ToolkitError(f"{method} {path} -> HTTP {resp.status_code}: {msg}")
+            raise ToolkitError(f"{method} {path} -> HTTP {resp.status_code}: {msg}", resp.status_code)
         return resp.json() if resp.content else None
 
     def whoami(self) -> dict[str, Any]:
