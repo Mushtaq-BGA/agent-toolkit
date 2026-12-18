@@ -1107,6 +1107,7 @@ def make_handler(app: App):
         server_version = "agent-api"
         sys_version = ""
         protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True  # headers and body go in two writes; Nagle + delayed ACK added ~40 ms
         timeout = app.s.idle_timeout  # idle keep-alive connections give their thread back
 
         def log_message(self, fmt: str, *args: Any) -> None:  # silence default access log

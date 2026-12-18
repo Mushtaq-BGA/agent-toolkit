@@ -427,6 +427,7 @@ def make_handler(broker: Broker):
         gate = threading.BoundedSemaphore(broker.s.max_inflight)
         sys_version = ""
         protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True  # headers and body go in two writes; Nagle + delayed ACK added ~40 ms
         timeout = 30  # drop idle or slow clients
 
         def log_message(self, fmt: str, *args: Any) -> None:  # silence default access log
