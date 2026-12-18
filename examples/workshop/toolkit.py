@@ -10,6 +10,7 @@ import pathlib
 import re
 import ssl
 import tempfile
+import time
 from typing import Any
 
 import certifi
@@ -228,7 +229,15 @@ class Toolkit:
     # ── Agent API (sandboxes, memory, MCP) ─────────────────────────────────────
 
     def _call(self, method: str, path: str, client: httpx.Client | None = None, **kw: Any) -> Any:
-        resp = (client or self.http).request(method, path, **kw)
+        for wait in (1, 2, 4, 0):
+            resp = (client or self.http).request(method, path, **kw)
+            # Busy, restarting or still starting: retry when safe (Retry-After means no work was done yet).
+            hinted = "Retry-After" in resp.headers
+            code = resp.status_code
+            if wait and (code == 429 or code in (502, 503) and (method != "POST" or hinted) or code == 409 and hinted):
+                time.sleep(float(resp.headers.get("Retry-After") or wait))
+                continue
+            break
         if resp.status_code >= 400:
             try:
                 msg = resp.json().get("error", resp.text)

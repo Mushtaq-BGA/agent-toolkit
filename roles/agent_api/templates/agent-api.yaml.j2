@@ -63,9 +63,11 @@ spec:
           readinessProbe:
             httpGet: {path: /healthz, port: http}
             periodSeconds: 5
+            timeoutSeconds: 5
           livenessProbe:
             httpGet: {path: /healthz, port: http}
             periodSeconds: 20
+            timeoutSeconds: 5
           resources: {{ agent_api_resources | to_json }}
           securityContext:
             allowPrivilegeEscalation: false

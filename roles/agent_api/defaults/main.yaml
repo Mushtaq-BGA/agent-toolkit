@@ -5,12 +5,13 @@
 # (Keycloak JWT with auth_type jwt, LiteLLM virtual key with litellm_vkey).
 agent_api_namespace: "agent-api"
 agent_api_auth_type: "{{ auth_type | default('jwt') }}"
-agent_api_replicas: 2
+agent_api_replicas: 3
 # python:3.12-slim (multi-arch index); the service is stdlib only, code ships in a ConfigMap.
 agent_api_image: "docker.io/library/python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
+# Sized for ~50 concurrent workshop users; 256Mi was OOM-killed under that load.
 agent_api_resources:
-  requests: {cpu: 100m, memory: 128Mi}
-  limits: {cpu: "1", memory: 256Mi}
+  requests: {cpu: 250m, memory: 256Mi}
+  limits: {cpu: "2", memory: 1Gi}
 
 # Gateway publishing (subdomain only: the API does not run under a path prefix).
 agent_api_gateway_publish: true
@@ -59,6 +60,7 @@ agent_api_limits:
   SANDBOX_DEFAULT_TTL: 3600
   SANDBOX_MAX_TTL: 14400
   MAX_EXEC_TIMEOUT: 120
+  SANDBOX_READY_TIMEOUT: 120   # cold sandbox pods can take minutes on a busy node
   MAX_KV_KEYS_PER_USER: 1000
   MAX_VALUE_BYTES: 65536
   MAX_COLLECTIONS_PER_USER: 10
@@ -85,6 +87,6 @@ agent_api_broker_excluded_models:
   - "{{ guardrail_model | default('qwen3guard') }}"
   - "{{ vllm_sr_litellm_model_name | default('vllm-sr/auto') }}"
 agent_api_broker_resources:
-  requests: {cpu: 50m, memory: 64Mi}
-  limits: {cpu: 500m, memory: 128Mi}
+  requests: {cpu: 100m, memory: 128Mi}
+  limits: {cpu: "1", memory: 512Mi}
 agent_api_mesh_trust_domain: "cluster.local"   # SPIFFE trust domain in the broker's mesh policy
