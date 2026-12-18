@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import getpass
+import json
 import os
 import pathlib
 import re
@@ -16,6 +17,30 @@ import httpx
 
 _HERE = pathlib.Path(__file__).resolve().parent
 _THINK = re.compile(r"<think>.*?</think>\s*", re.S)
+# Runs inside a sandbox: sysfs shows the host's sockets and NUMA nodes (runc, not a VM).
+_TOPOLOGY_PROBE = r'''
+import glob, json, os, re
+def cpus(s):
+    out = []
+    for p in filter(None, s.strip().split(",")):
+        lo, _, hi = p.partition("-"); out += range(int(lo), int(hi or lo) + 1)
+    return out
+rd = lambda p: open(p).read().strip()
+info = rd("/proc/cpuinfo")
+flags = set(re.search(r"^flags\s*:(.*)$", info, re.M).group(1).split())
+numa, pkgs = {}, set()
+for path in sorted(glob.glob("/sys/devices/system/node/node[0-9]*"), key=lambda p: int(p.rsplit("node", 1)[1])):
+    cores, sibs = [], []
+    for c in cpus(rd(path + "/cpulist")):
+        t = f"/sys/devices/system/cpu/cpu{c}/topology/"
+        pkgs.add(int(rd(t + "physical_package_id")))
+        (cores if c == cpus(rd(t + "thread_siblings_list"))[0] else sibs).append(c)
+    numa[path.rsplit("node", 1)[1]] = {"cores": cores, "siblings": sibs}
+print(json.dumps({"model": re.search(r"^model name\s*:\s*(.*)$", info, re.M).group(1),
+                  "sockets": len(pkgs), "numa": numa, "sandbox_cpus": sorted(os.sched_getaffinity(0)),
+                  "amx": sorted(f for f in flags if f.startswith("amx")),
+                  "flags": sorted(flags & {"hypervisor"})}))
+'''
 
 
 def _load_env_file(path: pathlib.Path) -> None:
@@ -147,6 +172,11 @@ class Toolkit:
         for item in items:
             self._call("DELETE", f"/v1/sandboxes/{item['id']}")
         return len(items)
+
+    def host_topology(self) -> dict[str, Any]:
+        """CPU model, AMX and NUMA layout of the host, read from a short-lived sandbox."""
+        with self.sandbox(ttl_seconds=120) as box:
+            return json.loads(box.run(_TOPOLOGY_PROBE))
 
     def kv_set(self, key: str, value: str, ttl_seconds: int | None = None) -> None:
         body: dict[str, Any] = {"value": value}
