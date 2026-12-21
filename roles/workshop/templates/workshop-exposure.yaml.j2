@@ -9,8 +9,8 @@ spec:
   parentRefs:
     - group: gateway.networking.k8s.io
       kind: Gateway
-      name: {{ gateway_name }}
-      namespace: {{ gateway_namespace }}
+      name: {{ gateway_name | default('eg-gateway') }}
+      namespace: {{ gateway_namespace | default('envoy-gateway-system') }}
   hostnames:
     - "sandbox.{{ base_domain_name }}"
   rules:
@@ -44,9 +44,9 @@ spec:
       - name: keycloak
         issuer: "https://keycloak.{{ base_domain_name }}/realms/{{ keycloak_agent_realm }}"
         audiences:
-          - "{{ keycloak_client_id }}"
+          - "{{ workshop_keycloak_client_id }}"
         remoteJWKS:
-          uri: "http://keycloak-service.{{ keycloak_namespace }}.svc.cluster.local:8080/realms/{{ keycloak_agent_realm }}/protocol/openid-connect/certs"
+          uri: "http://keycloak-service.{{ keycloak_namespace | default('keycloak') }}.svc.cluster.local:8080/realms/{{ keycloak_agent_realm }}/protocol/openid-connect/certs"
 ---
 # 3. Cap sandbox pods to protect single Xeon from runaway loops
 apiVersion: v1
@@ -68,8 +68,8 @@ spec:
   parentRefs:
     - group: gateway.networking.k8s.io
       kind: Gateway
-      name: {{ gateway_name }}
-      namespace: {{ gateway_namespace }}
+      name: {{ gateway_name | default('eg-gateway') }}
+      namespace: {{ gateway_namespace | default('envoy-gateway-system') }}
       sectionName: pgvector-tcp
   rules:
     - backendRefs:
@@ -86,8 +86,8 @@ spec:
   parentRefs:
     - group: gateway.networking.k8s.io
       kind: Gateway
-      name: {{ gateway_name }}
-      namespace: {{ gateway_namespace }}
+      name: {{ gateway_name | default('eg-gateway') }}
+      namespace: {{ gateway_namespace | default('envoy-gateway-system') }}
       sectionName: redis-tls
   rules:
     - backendRefs:
@@ -105,7 +105,7 @@ spec:
   rules:
     - from:
         - source:
-            namespaces: ["{{ gateway_namespace }}"]
+            namespaces: ["{{ gateway_namespace | default('envoy-gateway-system') }}"]
       to:
         - operation:
             ports: ["5432"]
@@ -120,7 +120,7 @@ spec:
   rules:
     - from:
         - source:
-            namespaces: ["{{ gateway_namespace }}"]
+            namespaces: ["{{ gateway_namespace | default('envoy-gateway-system') }}"]
       to:
         - operation:
             ports: ["6379"]
@@ -135,7 +135,7 @@ spec:
   rules:
     - from:
         - source:
-            namespaces: ["{{ gateway_namespace }}"]
+            namespaces: ["{{ gateway_namespace | default('envoy-gateway-system') }}"]
       to:
         - operation:
             ports: ["8080"]

@@ -80,3 +80,8 @@ litellm_allowed_namespaces:
 # --- Keycloak ---
 # Optional in LiteLLM mode: set keycloak_enabled: true for the realm.
 keycloak_agent_realm: "agent-toolkit"
+
+# --- Workshop (optional — disabled by default) ---
+# Exposes Agent Sandbox (Keycloak JWT), pgvector (TLS), and Redis (TLS) through eg-gateway.
+workshop_enabled: false
+workshop_sandbox_max_pods: "80"

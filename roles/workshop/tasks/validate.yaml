@@ -1,0 +1,32 @@
+# Copyright (C) 2025-2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+---
+- name: "workshop | Check workshop exposure routes when enabled"
+  when: workshop_enabled | default(false) | bool
+  block:
+    - name: "workshop | Verify sandbox-external HTTPRoute"
+      kubernetes.core.k8s_info:
+        api_version: gateway.networking.k8s.io/v1
+        kind: HTTPRoute
+        name: sandbox-external
+        namespace: "{{ agent_sandbox_namespace }}"
+      register: _sb_route
+
+    - name: "workshop | Verify pgvector-external and redis-external TCPRoutes"
+      kubernetes.core.k8s_info:
+        api_version: gateway.networking.k8s.io/v1
+        kind: TCPRoute
+        name: "{{ item.name }}"
+        namespace: "{{ item.ns }}"
+      loop:
+        - {name: pgvector-external, ns: "{{ pgvector_namespace }}"}
+        - {name: redis-external, ns: "{{ redis_stack_namespace }}"}
+      register: _db_routes
+
+    - name: "workshop | Assert all workshop routes exist"
+      ansible.builtin.assert:
+        that:
+          - _sb_route.resources | length > 0
+          - _db_routes.results | map(attribute='resources') | map('length') | min > 0
+        fail_msg: "One or more workshop exposure routes are missing"
+        quiet: true

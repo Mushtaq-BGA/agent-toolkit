@@ -1,0 +1,46 @@
+# Copyright (C) 2025-2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+---
+- name: "workshop | Remove routes, policies, and quota"
+  kubernetes.core.k8s:
+    state: absent
+    api_version: "{{ item.api }}"
+    kind: "{{ item.kind }}"
+    name: "{{ item.name }}"
+    namespace: "{{ item.ns }}"
+  loop:
+    - {api: gateway.networking.k8s.io/v1, kind: HTTPRoute, name: sandbox-external, ns: "{{ agent_sandbox_namespace }}"}
+    - {api: gateway.envoyproxy.io/v1alpha1, kind: SecurityPolicy, name: sandbox-jwt-auth, ns: "{{ agent_sandbox_namespace }}"}
+    - {api: v1, kind: ResourceQuota, name: sandbox-workshop-quota, ns: "{{ agent_sandbox_namespace }}"}
+    - {api: gateway.networking.k8s.io/v1, kind: TCPRoute, name: pgvector-external, ns: "{{ pgvector_namespace }}"}
+    - {api: gateway.networking.k8s.io/v1, kind: TCPRoute, name: redis-external, ns: "{{ redis_stack_namespace }}"}
+    - {api: security.istio.io/v1, kind: AuthorizationPolicy, name: allow-eg-gateway-pgvector, ns: "{{ pgvector_namespace }}"}
+    - {api: security.istio.io/v1, kind: AuthorizationPolicy, name: allow-eg-gateway-redis, ns: "{{ redis_stack_namespace }}"}
+    - {api: security.istio.io/v1, kind: AuthorizationPolicy, name: allow-eg-gateway-sandbox, ns: "{{ agent_sandbox_namespace }}"}
+    - {api: cert-manager.io/v1, kind: Certificate, name: "{{ workshop_db_tls_secret }}", ns: "{{ gateway_namespace | default('envoy-gateway-system') }}"}
+    - {api: v1, kind: Secret, name: sandbox-gateway-proxy-token, ns: "{{ agent_sandbox_namespace }}"}
+  failed_when: false
+
+- name: "workshop | Remove pgvector-tcp and redis-tls listeners from eg-gateway"
+  kubernetes.core.k8s_info:
+    api_version: gateway.networking.k8s.io/v1
+    kind: Gateway
+    name: "{{ gateway_name | default('eg-gateway') }}"
+    namespace: "{{ gateway_namespace | default('envoy-gateway-system') }}"
+  register: _eg_gw
+  failed_when: false
+
+- name: "workshop | Restore eg-gateway listeners"
+  vars:
+    _filtered: "{{ (_eg_gw.resources | first).spec.listeners | rejectattr('name', 'in', ['pgvector-tcp', 'redis-tls']) | list }}"
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: gateway.networking.k8s.io/v1
+      kind: Gateway
+      metadata:
+        name: "{{ gateway_name | default('eg-gateway') }}"
+        namespace: "{{ gateway_namespace | default('envoy-gateway-system') }}"
+      spec:
+        listeners: "{{ _filtered }}"
+  when: _eg_gw.resources | default([]) | length > 0

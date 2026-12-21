@@ -48,3 +48,8 @@ components:
     layer: agent-toolkit
     enabled: "{{ kuberay_enabled | default(false) | bool }}"
     depends_on: []
+
+  - name: workshop
+    layer: agent-toolkit
+    enabled: "{{ workshop_enabled | default(false) | bool }}"
+    depends_on: [redis_stack, pgvector, agent_sandbox]

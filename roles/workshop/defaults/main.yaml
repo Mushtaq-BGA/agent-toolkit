@@ -1,0 +1,14 @@
+# Copyright (C) 2025-2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+---
+# =============================================================================
+# Workshop Role Defaults
+# =============================================================================
+# Exposes Agent Sandbox (Keycloak JWT + upstream SA token) and DBs (TLS)
+# through Envoy Gateway for external laptop participants.
+# =============================================================================
+
+workshop_enabled: false
+workshop_sandbox_max_pods: "80"
+workshop_db_tls_secret: "workshop-db-tls"
+workshop_keycloak_client_id: "agent-toolkit-client"
