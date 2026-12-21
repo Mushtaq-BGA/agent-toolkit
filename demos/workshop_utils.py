@@ -23,10 +23,20 @@ def load_workshop_env(env_file: str = "user01.env") -> None:
     load_dotenv(resolved, override=True)
 
 
-def get_http_client(verify_tls: bool = False, timeout: float = 120.0) -> httpx.Client:
-    transport = httpx.HTTPTransport(verify=verify_tls, retries=2)
+def _resolve_tls_verify(verify_tls: bool | str | None) -> bool | str:
+    if verify_tls is not None:
+        return verify_tls
+    ca_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gateway-ca.crt")
+    if os.path.exists(ca_path):
+        return ca_path
+    return os.environ.get("SSL_CERT_FILE") or False
+
+
+def get_http_client(verify_tls: bool | str | None = None, timeout: float = 120.0) -> httpx.Client:
+    verify = _resolve_tls_verify(verify_tls)
+    transport = httpx.HTTPTransport(verify=verify, retries=2)
     return httpx.Client(
-        verify=verify_tls,
+        verify=verify,
         timeout=timeout,
         trust_env=False,
         transport=transport,
@@ -34,10 +44,13 @@ def get_http_client(verify_tls: bool = False, timeout: float = 120.0) -> httpx.C
     )
 
 
-def get_redis_client(verify_tls: bool = False) -> redis.Redis:
+def get_redis_client(verify_tls: bool | str | None = None) -> redis.Redis:
+    verify = _resolve_tls_verify(verify_tls)
+    ca_certs = verify if isinstance(verify, str) else None
     return redis.from_url(
         os.environ["REDIS_URL"],
-        ssl_cert_reqs=ssl.CERT_NONE if not verify_tls else ssl.CERT_REQUIRED,
+        ssl_cert_reqs=ssl.CERT_REQUIRED if verify else ssl.CERT_NONE,
+        ssl_ca_certs=ca_certs,
         decode_responses=True,
         socket_connect_timeout=30,
         socket_timeout=30,
@@ -48,7 +61,7 @@ def get_redis_client(verify_tls: bool = False) -> redis.Redis:
 _JWT_CACHE: dict[str, tuple[str, float]] = {}
 
 
-def get_keycloak_jwt(verify_tls: bool = False) -> str:
+def get_keycloak_jwt(verify_tls: bool | str | None = None) -> str:
     """Exchange workshop username/password for a short-lived Keycloak JWT (cached per user)."""
     import time
 
@@ -56,7 +69,7 @@ def get_keycloak_jwt(verify_tls: bool = False) -> str:
     cached = _JWT_CACHE.get(user)
     if cached and time.time() < cached[1]:
         return cached[0]
-    with httpx.Client(verify=verify_tls, timeout=30.0, trust_env=False) as hc:
+    with httpx.Client(verify=_resolve_tls_verify(verify_tls), timeout=30.0, trust_env=False) as hc:
         resp = hc.post(
             os.environ["KEYCLOAK_TOKEN_URL"],
             data={
@@ -132,7 +145,7 @@ class _RemoteSandbox:
 def create_user_sandbox(
     warmpool: str = "python-pool",
     namespace: str = "agent-sandbox-system",
-    verify_tls: bool = False,
+    verify_tls: bool | str | None = None,
 ):
     """Connect to the user's pre-claimed Agent Sandbox (from SANDBOX_ID) with zero kubeconfig."""
     jwt_token = get_keycloak_jwt(verify_tls=verify_tls)

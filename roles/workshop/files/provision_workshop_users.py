@@ -157,11 +157,15 @@ def provision_pgvector_user(pg_pod: str, pg_admin_user: str, pg_admin_pw: str, u
     sql = f"""
 DO $$
 BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'workshop_users') THEN
+    CREATE ROLE workshop_users NOLOGIN;
+  END IF;
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{username}') THEN
     CREATE ROLE {username} LOGIN PASSWORD '{password}' NOSUPERUSER NOCREATEDB NOCREATEROLE;
   ELSE
     ALTER ROLE {username} WITH PASSWORD '{password}';
   END IF;
+  GRANT workshop_users TO {username};
 END $$;
 """
     run(["kubectl", "exec", "-i", "-n", "pgvector", pg_pod, "--", "env", f"PGPASSWORD={pg_admin_pw}", "psql", "-U", pg_admin_user, "-d", "postgres", "-v", "ON_ERROR_STOP=1"], input_text=sql)
@@ -179,15 +183,49 @@ CREATE EXTENSION IF NOT EXISTS vector;
     return db_name
 
 
+def harden_pgvector(pg_pod: str, pg_admin_user: str, pg_admin_pw: str) -> None:
+    """Restrict default DBs and reject non-TLS connections from workshop_users."""
+    run([
+        "kubectl", "exec", "-i", "-n", "pgvector", pg_pod, "--",
+        "env", f"PGPASSWORD={pg_admin_pw}", "psql", "-U", pg_admin_user, "-d", "postgres", "-v", "ON_ERROR_STOP=1",
+    ], input_text="REVOKE CONNECT ON DATABASE postgres FROM PUBLIC;\nREVOKE CONNECT ON DATABASE agentdb FROM PUBLIC;\n")
+    hba_script = (
+        "hba=/var/lib/postgresql/data/pg_hba.conf; "
+        "grep -q 'hostnossl all +workshop_users all reject' \"$hba\" || "
+        "sed -i '/^host all all all/i hostnossl all +workshop_users all reject' \"$hba\""
+    )
+    run(["kubectl", "exec", "-n", "pgvector", pg_pod, "--", "sh", "-c", hba_script])
+    run(["kubectl", "exec", "-n", "pgvector", pg_pod, "--", "env", f"PGPASSWORD={pg_admin_pw}", "psql", "-U", pg_admin_user, "-d", "postgres", "-c", "SELECT pg_reload_conf();"])
+
+
 def provision_redis_user(redis_pod: str, redis_admin_pw: str, username: str, password: str) -> None:
     cmd = [
         "kubectl", "exec", "-n", "redis", redis_pod, "--",
         "redis-cli", "-a", redis_admin_pw, "--no-auth-warning",
         "ACL", "SETUSER", username, "on", f">{password}",
         f"~{username}:*", "+@read", "+@write", "+@search", "+@connection",
-        "-FLUSHALL", "-FLUSHDB", "-CONFIG", "-SHUTDOWN", "-ACL",
+        "-KEYS", "-SCAN", "-CLIENT", "-FLUSHALL", "-FLUSHDB", "-CONFIG", "-SHUTDOWN", "-ACL",
     ]
     run(cmd)
+
+
+def apply_sandbox_acl_policy(sandbox_map: dict[str, str], namespace: str = "agent-sandbox-system") -> None:
+    """Bind each authenticated Keycloak user to their pre-claimed SANDBOX_ID in SecurityPolicy."""
+    rules = []
+    for user, sb_id in sorted(sandbox_map.items()):
+        rules.append({
+            "name": f"allow-{user}",
+            "action": "Allow",
+            "principal": {
+                "headers": [{"name": "x-sandbox-id", "values": [sb_id]}],
+                "jwt": {
+                    "provider": "keycloak",
+                    "claims": [{"name": "preferred_username", "values": [user]}],
+                },
+            },
+        })
+    patch = json.dumps({"spec": {"authorization": {"defaultAction": "Deny", "rules": rules}}})
+    run(["kubectl", "patch", "securitypolicy", "sandbox-jwt-auth", "-n", namespace, "--type=merge", "-p", patch])
 
 
 def preclaim_sandbox(username: str, namespace: str = "agent-sandbox-system", warmpool: str = "python-pool") -> str:
@@ -235,7 +273,8 @@ def main() -> None:
     parser.add_argument("--output-dir", default="/home/sysadmin/workshop-users")
     args = parser.parse_args()
 
-    os.makedirs(args.output_dir, exist_ok=True)
+    os.makedirs(args.output_dir, mode=0o700, exist_ok=True)
+    os.chmod(args.output_dir, 0o700)
     kc_url = f"https://keycloak.{args.domain}"
     litellm_url = f"https://{args.litellm_host}.{args.domain}"
     api_base_url = f"{litellm_url}/v1" if args.auth_mode == "litellm" else f"https://{args.inference_host}.{args.domain}/v1"
@@ -274,6 +313,7 @@ def main() -> None:
         )
 
     rows = []
+    sandbox_map: dict[str, str] = {}
     for i in range(1, args.count + 1):
         if i % 20 == 1 and i > 1:
             _, tok_resp = http_json(
@@ -320,14 +360,20 @@ def main() -> None:
             f"LITELLM_UI_URL=https://litellm-ui.{args.domain}",
         ]
         if sandbox_id:
+            sandbox_map[username] = sandbox_id
             env_lines.extend([f"SANDBOX_ID={sandbox_id}", "SANDBOX_NAMESPACE=agent-sandbox-system"])
         env_content = "\n".join(env_lines) + "\n"
-        with open(os.path.join(args.output_dir, f"{username}.env"), "w", encoding="utf-8") as fh:
+        env_path = os.path.join(args.output_dir, f"{username}.env")
+        with open(env_path, "w", encoding="utf-8") as fh:
             fh.write(env_content)
+        os.chmod(env_path, 0o600)
 
         rows.append([username, kc_pw, vkey, db_name, db_pw, redis_pw])
         print(f"[{i}/{args.count}] Provisioned {username}")
 
+    harden_pgvector(pg_pod, pg_admin_user, pg_admin_pw)
+    if sandbox_map:
+        apply_sandbox_acl_policy(sandbox_map)
     run(["kubectl", "exec", "-n", "redis", redis_pod, "--", "redis-cli", "-a", redis_admin_pw, "--no-auth-warning", "ACL", "SAVE"])
 
     csv_path = os.path.join(args.output_dir, "summary.csv")
@@ -335,6 +381,7 @@ def main() -> None:
         writer = csv.writer(fh)
         writer.writerow(["username", "keycloak_password", "litellm_vkey", "pg_database", "pg_password", "redis_password"])
         writer.writerows(rows)
+    os.chmod(csv_path, 0o600)
     print(f"Done. Per-user .env files and summary written to {args.output_dir}")
 
 
