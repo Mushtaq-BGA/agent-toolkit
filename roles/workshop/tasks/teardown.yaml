@@ -17,7 +17,7 @@
     - {api: security.istio.io/v1, kind: AuthorizationPolicy, name: allow-eg-gateway-pgvector, ns: "{{ pgvector_namespace }}"}
     - {api: security.istio.io/v1, kind: AuthorizationPolicy, name: allow-eg-gateway-redis, ns: "{{ redis_stack_namespace }}"}
     - {api: security.istio.io/v1, kind: AuthorizationPolicy, name: allow-eg-gateway-sandbox, ns: "{{ agent_sandbox_namespace }}"}
-    - {api: cert-manager.io/v1, kind: Certificate, name: "{{ workshop_db_tls_secret }}", ns: "{{ gateway_namespace | default('envoy-gateway-system') }}"}
+    - {api: cert-manager.io/v1, kind: Certificate, name: workshop-db-tls, ns: "{{ gateway_namespace | default('envoy-gateway-system') }}"}
     - {api: v1, kind: Secret, name: sandbox-gateway-proxy-token, ns: "{{ agent_sandbox_namespace }}"}
     - {api: apps/v1, kind: Deployment, name: workshop-claim-proxy, ns: "{{ agent_sandbox_namespace }}"}
     - {api: v1, kind: Service, name: workshop-claim-proxy, ns: "{{ agent_sandbox_namespace }}"}

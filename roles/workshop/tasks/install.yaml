@@ -30,24 +30,6 @@
     _sandbox_sa_token: "{{ (_sa_token_secret.resources | first).data.token | b64decode }}"
   no_log: true
 
-- name: "workshop | Issue DB TLS Certificate for eg-gateway"
-  kubernetes.core.k8s:
-    state: present
-    definition:
-      apiVersion: cert-manager.io/v1
-      kind: Certificate
-      metadata:
-        name: "{{ workshop_db_tls_secret }}"
-        namespace: "{{ gateway_namespace | default('envoy-gateway-system') }}"
-      spec:
-        secretName: "{{ workshop_db_tls_secret }}"
-        issuerRef:
-          name: gateway-issuer
-          kind: ClusterIssuer
-        dnsNames:
-          - "redis.{{ base_domain_name }}"
-          - "pg.{{ base_domain_name }}"
-
 - name: "workshop | Read eg-gateway listeners"
   kubernetes.core.k8s_info:
     api_version: gateway.networking.k8s.io/v1

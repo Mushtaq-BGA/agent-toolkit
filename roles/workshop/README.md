@@ -38,8 +38,7 @@ Run the `workshop` role via `toolkit_manager.sh` / Ansible (`--tags workshop` or
 
 ### What `install.yaml` does automatically:
 1. **Gateway Exposure & TLS:**
-   - Issues a `cert-manager` certificate (`workshop-db-tls`) for `redis.<domain>` and `pg.<domain>`.
-   - Adds `pgvector-tcp` (`:5432`) and `redis-tls` (`:6379`, TLS-terminated) listeners to `eg-gateway` + `TCPRoute`s and Istio `AuthorizationPolicy` rules.
+   - Adds `pgvector-tcp` (`:5432`) and `redis-tls` (`:6379`, TLS-terminated using `gateway-wildcard-tls`) listeners to `eg-gateway` + `TCPRoute`s and Istio `AuthorizationPolicy` rules. Only one workshop-specific certificate (`pgvector-tls`, for PostgreSQL `STARTTLS`) is required.
    - Exposes `https://sandbox.<domain>` via `HTTPRoute` (`sandbox-external`), protected by `SecurityPolicy` (`sandbox-jwt-auth`) and a cluster `ResourceQuota`.
    - Scales `sandbox-router` to `workshop_sandbox_router_replicas` (default `6`).
 2. **Per-User Provisioning (`provision_workshop_users.py`):**
@@ -76,5 +75,5 @@ Run the built-in validation tasks (`--tags workshop` with `validate`, or `roles/
 
 Run teardown (`workshop_action=teardown` or `roles/workshop/tasks/teardown.yaml`):
 - Deletes all `SandboxClaim`s labelled `app.kubernetes.io/managed-by=workshop` (releases all pre-claimed pods).
-- Removes `sandbox-external`, `sandbox-jwt-auth`, `sandbox-workshop-quota`, DB `TCPRoute`s, Istio `AuthorizationPolicy` rules, `workshop-db-tls`, and `eg-gateway` TCP/TLS listeners.
+- Removes `sandbox-external`, `sandbox-jwt-auth`, `sandbox-workshop-quota`, DB `TCPRoute`s, Istio `AuthorizationPolicy` rules, and `eg-gateway` TCP/TLS listeners.
 - Optionally deletes `workshop_users_output_dir` if `workshop_cleanup_users_on_teardown: true`.
