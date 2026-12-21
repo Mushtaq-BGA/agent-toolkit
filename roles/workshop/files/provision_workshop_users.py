@@ -91,7 +91,7 @@ def ensure_keycloak_client(kc_url: str, token: str, realm: str, client_id: str) 
         raise RuntimeError(f"Failed creating Keycloak client {client_id}: {code} {resp}")
 
 
-def ensure_keycloak_user(kc_url: str, token: str, realm: str, username: str, password: str) -> None:
+def ensure_keycloak_user(kc_url: str, token: str, realm: str, username: str, password: str) -> str:
     hdrs = {"Authorization": f"Bearer {token}"}
     status, users = http_json(f"{kc_url}/admin/realms/{realm}/users?username={username}&exact=true", headers=hdrs)
     if status == 200 and isinstance(users, list) and users:
@@ -117,6 +117,21 @@ def ensure_keycloak_user(kc_url: str, token: str, realm: str, username: str, pas
     )
     if code not in (200, 204):
         raise RuntimeError(f"Failed setting password for {username}: {code} {resp}")
+    return uid
+
+
+def ensure_keycloak_group_member(kc_url: str, token: str, realm: str, user_id: str, group_name: str) -> None:
+    hdrs = {"Authorization": f"Bearer {token}"}
+    status, groups = http_json(f"{kc_url}/admin/realms/{realm}/groups?search={group_name}", headers=hdrs)
+    if status != 200 or not isinstance(groups, list):
+        raise RuntimeError(f"Failed listing groups in {realm}: {status} {groups}")
+    match = [g for g in groups if g.get("name") == group_name]
+    if not match:
+        raise RuntimeError(f"Group '{group_name}' not found in realm '{realm}'")
+    gid = match[0]["id"]
+    code, resp = http_json(f"{kc_url}/admin/realms/{realm}/users/{user_id}/groups/{gid}", method="PUT", headers=hdrs)
+    if code not in (200, 204):
+        raise RuntimeError(f"Failed adding user {user_id} to {group_name}: {code} {resp}")
 
 
 def generate_litellm_key(litellm_url: str, master_key: str, username: str, rpm_limit: int, max_budget: float) -> str:
@@ -187,6 +202,7 @@ def main() -> None:
     parser.add_argument("--rpm-limit", type=int, default=15)
     parser.add_argument("--max-budget", type=float, default=20.0)
     parser.add_argument("--skip-platform-realm", action="store_true", help="Do not sync users to platform realm (disables Langfuse UI SSO)")
+    parser.add_argument("--headlamp-viewer", action="store_true", help="Add users to platform-viewers group for read-only Headlamp access")
     parser.add_argument("--output-dir", default="/home/sysadmin/workshop-users")
     args = parser.parse_args()
 
@@ -244,8 +260,10 @@ def main() -> None:
 
         ensure_keycloak_user(kc_url, kc_token, args.realm, username, kc_pw)
         if not args.skip_platform_realm:
-            # Also provision into `platform` realm (no admin groups) for read-only Langfuse UI VIEWER SSO
-            ensure_keycloak_user(kc_url, kc_token, "platform", username, kc_pw)
+            # Also provision into `platform` realm for read-only Langfuse UI VIEWER SSO
+            plat_uid = ensure_keycloak_user(kc_url, kc_token, "platform", username, kc_pw)
+            if args.headlamp_viewer:
+                ensure_keycloak_group_member(kc_url, kc_token, "platform", plat_uid, "platform-viewers")
         vkey = (
             generate_litellm_key(litellm_url, litellm_master_key, username, args.rpm_limit, args.max_budget)
             if args.auth_mode == "litellm"
@@ -268,6 +286,7 @@ def main() -> None:
             f"REDIS_URL=rediss://{username}:{redis_pw}@redis.{args.domain}:6379",
             f"REDIS_PREFIX={username}:",
             f"LANGFUSE_URL=https://langfuse.{args.domain}",
+            f"HEADLAMP_URL=https://headlamp.{args.domain}",
             f"LITELLM_UI_URL=https://litellm-ui.{args.domain}",
             "",
         ])
