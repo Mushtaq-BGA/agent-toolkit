@@ -1,0 +1,212 @@
+"""Shared helpers for the Intel Agent Toolkit workshop modules."""
+
+import os
+import ssl
+import httpx
+import redis
+from dotenv import load_dotenv
+from k8s_agent_sandbox import SandboxClient
+from k8s_agent_sandbox.models import SandboxDirectConnectionConfig
+
+
+def load_workshop_env(env_file: str = "user01.env") -> None:
+    """Load participant credentials from a .env file."""
+    candidates = [
+        env_file,
+        os.path.join(os.path.dirname(__file__), "..", "workshop-users", os.path.basename(env_file)),
+    ]
+    resolved = next((p for p in candidates if os.path.exists(p)), None)
+    if resolved is None:
+        raise FileNotFoundError(
+            f"Credentials file '{env_file}' not found. Place your assigned userXX.env in this folder."
+        )
+    load_dotenv(resolved, override=True)
+
+
+def get_http_client(verify_tls: bool = False, timeout: float = 120.0) -> httpx.Client:
+    transport = httpx.HTTPTransport(verify=verify_tls, retries=2)
+    return httpx.Client(
+        verify=verify_tls,
+        timeout=timeout,
+        trust_env=False,
+        transport=transport,
+        limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+    )
+
+
+def get_redis_client(verify_tls: bool = False) -> redis.Redis:
+    return redis.from_url(
+        os.environ["REDIS_URL"],
+        ssl_cert_reqs=ssl.CERT_NONE if not verify_tls else ssl.CERT_REQUIRED,
+        decode_responses=True,
+    )
+
+
+_JWT_CACHE: dict[str, tuple[str, float]] = {}
+
+
+def get_keycloak_jwt(verify_tls: bool = False) -> str:
+    """Exchange workshop username/password for a short-lived Keycloak JWT (cached per user)."""
+    import time
+
+    user = os.environ["KEYCLOAK_USERNAME"]
+    cached = _JWT_CACHE.get(user)
+    if cached and time.time() < cached[1]:
+        return cached[0]
+    with httpx.Client(verify=verify_tls, timeout=30.0, trust_env=False) as hc:
+        resp = hc.post(
+            os.environ["KEYCLOAK_TOKEN_URL"],
+            data={
+                "client_id": os.environ["KEYCLOAK_CLIENT_ID"],
+                "grant_type": "password",
+                "username": user,
+                "password": os.environ["KEYCLOAK_PASSWORD"],
+            },
+        )
+    resp.raise_for_status()
+    data = resp.json()
+    token = data["access_token"]
+    ttl = max(int(data.get("expires_in", 60)) - 15, 10)
+    _JWT_CACHE[user] = (token, time.time() + ttl)
+    return token
+
+
+def create_user_sandbox(
+    warmpool: str = "python-pool",
+    namespace: str = "agent-sandbox-system",
+    verify_tls: bool = False,
+):
+    """Claim an Agent Sandbox using the participant's Keycloak JWT."""
+    jwt_token = get_keycloak_jwt(verify_tls=verify_tls)
+    sb_client = SandboxClient(
+        connection_config=SandboxDirectConnectionConfig(api_url=os.environ["SANDBOX_URL"])
+    )
+    sandbox = sb_client.create_sandbox(warmpool=warmpool, namespace=namespace)
+    sandbox.connector.session.verify = verify_tls
+    sandbox.connector.session.headers["Authorization"] = f"Bearer {jwt_token}"
+    return sandbox
+
+
+def animate_hybrid_router_distribution(client, prompts, model: str = "hybrid-router", max_tokens: int = 96) -> None:
+    """Stream prompts through hybrid-router and render a 3-stage animated request-flow dashboard."""
+    import html
+    import time
+    from collections import Counter
+    from IPython.display import HTML, display
+
+    tier_meta = {
+        "SIMPLE":    {"label": "Tier-1 · SIMPLE",    "color": "#22c55e", "target": "xeon_slm",   "model": "Xeon SLM (qwen3-4b)",      "host": "INTEL® XEON® CPU"},
+        "MEDIUM":    {"label": "Tier-2 · MEDIUM",    "color": "#38bdf8", "target": "xeon_slm",   "model": "Xeon SLM (qwen3-4b)",      "host": "INTEL® XEON® CPU"},
+        "COMPLEX":   {"label": "Tier-3 · COMPLEX",   "color": "#f59e0b", "target": "xeon_moe",   "model": "Xeon MoE (qwen3-30b-a3b)", "host": "INTEL® XEON® CPU"},
+        "REASONING": {"label": "Tier-4 · REASONING", "color": "#a855f7", "target": "frontier",   "model": "Large / XPU / Cloud",      "host": "XPU / CLOUD"},
+    }
+    target_cards = [
+        ("xeon_slm", "Tier 1–2 · Xeon SLM",  "qwen3-4b",      "INTEL® XEON® CPU", "#22c55e"),
+        ("xeon_moe", "Tier 3 · Xeon MoE",    "qwen3-30b-a3b", "INTEL® XEON® CPU", "#f59e0b"),
+        ("frontier", "Tier 4 · Escalation",  "XPU / Cloud",   "GPU / FRONTIER",   "#a855f7"),
+    ]
+
+    tier_counts = Counter()
+    target_counts = Counter()
+    recent_log = []
+    total_tokens = 0
+    total_latency = 0.0
+    routed_cost = 0.0
+    baseline_cost = 0.0
+    handle = display(HTML("<i>Initializing Hybrid Router request flow...</i>"), display_id=True)
+
+    def _render(active_tier: str, active_prompt: str, done: int, total: int, status_text: str) -> HTML:
+        meta = tier_meta[active_tier]
+        active_col = meta["color"]
+        active_target = meta["target"]
+
+        incoming_html = "".join(
+            f'<div style="font-size:11px;padding:5px 8px;margin:4px 0;border-radius:6px;background:#1e293b;'
+            f'border-left:3px solid {tier_meta[t]["color"]};opacity:{0.95 if i == len(recent_log)-1 else 0.65};">'
+            f'<span style="color:{tier_meta[t]["color"]};font-weight:700;">{t}</span> · {html.escape(p[:38])}…</div>'
+            for i, (t, p, _, _) in enumerate(recent_log[-4:])
+        ) or '<div style="font-size:11px;color:#64748b;">Waiting for queries...</div>'
+
+        cards_html = ""
+        for tid, title, mname, host, col in target_cards:
+            cnt = target_counts[tid]
+            is_active = (tid == active_target and done > 0)
+            border = f"2px solid {col}" if is_active else "1px solid #334155"
+            shadow = f"box-shadow:0 0 14px {col}44;" if is_active else ""
+            pct = int((cnt / max(done, 1)) * 100)
+            cards_html += (
+                f'<div style="background:#1e293b;border:{border};{shadow}border-radius:8px;padding:8px 10px;margin-bottom:8px;transition:all 0.3s ease;">'
+                f'<div style="display:flex;justify-content:space-between;align-items:center;">'
+                f'<span style="font-size:10px;font-weight:700;color:{col};letter-spacing:0.5px;">{host}</span>'
+                f'<span style="font-size:11px;font-weight:700;color:#f8fafc;">{cnt} reqs ({pct}%)</span></div>'
+                f'<div style="font-size:12px;font-weight:600;margin:2px 0;">{title} <code style="color:#94a3b8;font-size:11px;">{mname}</code></div>'
+                f'<div style="background:#0f172a;border-radius:4px;height:6px;overflow:hidden;margin-top:4px;">'
+                f'<div style="width:{int((cnt / max(total, 1)) * 100)}%;background:{col};height:100%;transition:width 0.35s ease;"></div>'
+                f'</div></div>'
+            )
+
+        xeon_reqs = target_counts["xeon_slm"] + target_counts["xeon_moe"]
+        cloud_reqs = target_counts["frontier"]
+        xeon_pct = int((xeon_reqs / max(done, 1)) * 100)
+        saved_pct = (1 - routed_cost / max(baseline_cost, 1e-9)) * 100 if baseline_cost else 0.0
+        avg_lat = total_latency / max(done, 1)
+
+        return HTML(
+            f'<div style="font-family:system-ui,-apple-system,sans-serif;background:#0b1120;color:#e2e8f0;padding:16px;border-radius:12px;border:1px solid #334155;">'
+            f'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">'
+            f'<div style="font-size:15px;font-weight:700;">⚡ Hybrid Router — Live Request Flow ({done}/{total})</div>'
+            f'<div style="font-size:11px;padding:3px 10px;border-radius:999px;background:#1e293b;color:{active_col};border:1px solid {active_col}55;">{status_text}</div>'
+            f'</div>'
+            f'<div style="display:grid;grid-template-columns:1.1fr 0.85fr 1.25fr;gap:12px;align-items:center;">'
+            f'<div style="background:#0f172a;border:1px solid #1e293b;border-radius:10px;padding:10px;min-height:190px;">'
+            f'<div style="font-size:10px;font-weight:700;color:#94a3b8;letter-spacing:0.6px;margin-bottom:6px;">1. INCOMING QUERIES</div>'
+            f'<div style="font-size:11px;padding:6px 8px;border-radius:6px;background:#1e293b;border:1px solid {active_col};margin-bottom:8px;">'
+            f'<div style="color:{active_col};font-weight:700;font-size:10px;">CURRENT PROMPT</div>{html.escape(active_prompt[:55])}</div>'
+            f'{incoming_html}</div>'
+            f'<div style="text-align:center;background:#0f172a;border:1px solid {active_col}88;border-radius:10px;padding:12px;">'
+            f'<div style="font-size:10px;font-weight:700;color:#94a3b8;letter-spacing:0.6px;">2. HYBRID ROUTER</div>'
+            f'<div style="font-size:22px;margin:6px 0;">🔀</div>'
+            f'<div style="font-size:12px;font-weight:700;color:{active_col};">{meta["label"]}</div>'
+            f'<div style="font-size:10px;color:#94a3b8;margin-top:4px;">Rules Classifier + MAB</div>'
+            f'<div style="margin-top:8px;font-size:14px;color:{active_col};font-weight:700;">━━▶</div></div>'
+            f'<div style="background:#0f172a;border:1px solid #1e293b;border-radius:10px;padding:10px;">'
+            f'<div style="font-size:10px;font-weight:700;color:#94a3b8;letter-spacing:0.6px;margin-bottom:6px;">3. TARGET MODELS</div>'
+            f'{cards_html}</div></div>'
+            f'<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:12px;">'
+            f'<div style="background:#0f172a;border:1px solid #1e293b;border-radius:8px;padding:8px 10px;">'
+            f'<div style="font-size:10px;color:#94a3b8;">ROUTED TO XEON (CPU)</div>'
+            f'<div style="font-size:16px;font-weight:700;color:#22c55e;">{xeon_reqs}/{done} ({xeon_pct}%)</div></div>'
+            f'<div style="background:#0f172a;border:1px solid #1e293b;border-radius:8px;padding:8px 10px;">'
+            f'<div style="font-size:10px;color:#94a3b8;">TIER-4 ESCALATION</div>'
+            f'<div style="font-size:16px;font-weight:700;color:#a855f7;">{cloud_reqs}/{done}</div></div>'
+            f'<div style="background:#0f172a;border:1px solid #1e293b;border-radius:8px;padding:8px 10px;">'
+            f'<div style="font-size:10px;color:#94a3b8;">AVG LATENCY · TOKENS</div>'
+            f'<div style="font-size:16px;font-weight:700;color:#38bdf8;">{avg_lat:.2f}s · {total_tokens}</div></div>'
+            f'<div style="background:#0f172a;border:1px solid #1e293b;border-radius:8px;padding:8px 10px;">'
+            f'<div style="font-size:10px;color:#94a3b8;">EST. COST SAVED</div>'
+            f'<div style="font-size:16px;font-weight:700;color:#f59e0b;">{saved_pct:.1f}%</div></div>'
+            f'</div></div>'
+        )
+
+    for idx, (tier, prompt) in enumerate(prompts, 1):
+        handle.update(_render(tier, prompt, idx - 1, len(prompts), f"Routing {tier}…"))
+        t0 = time.perf_counter()
+        raw = client.chat.completions.with_raw_response.create(
+            model=model,
+            messages=[{"role": "user", "content": prompt}],
+            max_tokens=max_tokens,
+        )
+        dt = time.perf_counter() - t0
+        r = raw.parse()
+        toks = (r.usage.total_tokens if r.usage else 60)
+        total_tokens += toks
+        total_latency += dt
+        target_id = tier_meta[tier]["target"]
+        unit_cost = 3.00 if target_id == "frontier" else 0.05
+        routed_cost += (toks / 1_000_000) * unit_cost
+        baseline_cost += (toks / 1_000_000) * 3.00
+
+        tier_counts[tier] += 1
+        target_counts[target_id] += 1
+        recent_log.append((tier, prompt, dt, toks))
+        handle.update(_render(tier, prompt, idx, len(prompts), f"Completed {idx}/{len(prompts)}" if idx == len(prompts) else f"Dispatched → {tier_meta[tier]['model']}"))
