@@ -8,4 +8,5 @@ k8s-agent-sandbox==1.0.10
 langgraph>=0.2.0
 langchain-openai>=0.2.0
 crewai>=0.80.0
+litellm>=1.50.0
 ipywidgets>=8.0.0
