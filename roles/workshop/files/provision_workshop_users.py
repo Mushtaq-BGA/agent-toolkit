@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""Provision 50 isolated workshop users across Keycloak, LiteLLM, pgvector, and Redis."""
+
+import argparse
+import base64
+import csv
+import json
+import os
+import secrets
+import ssl
+import string
+import subprocess
+import urllib.error
+import urllib.parse
+import urllib.request
+
+
+def run(cmd: list[str], input_text: str | None = None) -> str:
+    res = subprocess.run(cmd, input=input_text, text=True, capture_output=True, check=True)
+    return res.stdout.strip()
+
+
+def k8s_secret_field(namespace: str, name: str, key: str) -> str:
+    b64 = run(["kubectl", "get", "secret", name, "-n", namespace, "-o", f"jsonpath={{.data.{key}}}"])
+    return base64.b64decode(b64).decode()
+
+
+def gen_password(length: int = 20) -> str:
+    alphabet = string.ascii_letters + string.digits
+    return "".join(secrets.choice(alphabet) for _ in range(length))
+
+
+def http_json(
+    url: str,
+    method: str = "GET",
+    data: dict | list | None = None,
+    form: dict | None = None,
+    headers: dict | None = None,
+    verify_tls: bool = False,
+) -> tuple[int, dict | list | str]:
+    hdrs = dict(headers or {})
+    body = None
+    if data is not None:
+        body = json.dumps(data).encode()
+        hdrs.setdefault("Content-Type", "application/json")
+    elif form is not None:
+        body = urllib.parse.urlencode(form).encode()
+        hdrs.setdefault("Content-Type", "application/x-www-form-urlencoded")
+
+    ctx = None if verify_tls else ssl._create_unverified_context()
+    req = urllib.request.Request(url, data=body, headers=hdrs, method=method)
+    try:
+        with urllib.request.urlopen(req, context=ctx, timeout=30) as resp:
+            raw = resp.read().decode()
+            return resp.status, json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode()
+        try:
+            return exc.code, json.loads(raw)
+        except Exception:
+            return exc.code, raw
+
+
+def ensure_keycloak_client(kc_url: str, token: str, realm: str, client_id: str) -> None:
+    hdrs = {"Authorization": f"Bearer {token}"}
+    status, clients = http_json(f"{kc_url}/admin/realms/{realm}/clients?clientId={client_id}", headers=hdrs)
+    if status == 200 and isinstance(clients, list) and clients:
+        return
+    payload = {
+        "clientId": client_id,
+        "enabled": True,
+        "publicClient": True,
+        "directAccessGrantsEnabled": True,
+        "standardFlowEnabled": True,
+        "protocol": "openid-connect",
+        "protocolMappers": [
+            {
+                "name": f"audience-{client_id}",
+                "protocol": "openid-connect",
+                "protocolMapper": "oidc-audience-mapper",
+                "config": {
+                    "included.client.audience": client_id,
+                    "access.token.claim": "true",
+                    "id.token.claim": "false",
+                },
+            }
+        ],
+    }
+    code, resp = http_json(f"{kc_url}/admin/realms/{realm}/clients", method="POST", data=payload, headers=hdrs)
+    if code not in (201, 409):
+        raise RuntimeError(f"Failed creating Keycloak client {client_id}: {code} {resp}")
+
+
+def ensure_keycloak_user(kc_url: str, token: str, realm: str, username: str, password: str) -> None:
+    hdrs = {"Authorization": f"Bearer {token}"}
+    status, users = http_json(f"{kc_url}/admin/realms/{realm}/users?username={username}&exact=true", headers=hdrs)
+    if status == 200 and isinstance(users, list) and users:
+        uid = users[0]["id"]
+    else:
+        payload = {
+            "username": username,
+            "enabled": True,
+            "emailVerified": True,
+            "email": f"{username}@workshop.local",
+            "firstName": "Workshop",
+            "lastName": username,
+        }
+        code, resp = http_json(f"{kc_url}/admin/realms/{realm}/users", method="POST", data=payload, headers=hdrs)
+        if code not in (201, 409):
+            raise RuntimeError(f"Failed creating user {username}: {code} {resp}")
+        _, users = http_json(f"{kc_url}/admin/realms/{realm}/users?username={username}&exact=true", headers=hdrs)
+        uid = users[0]["id"]
+
+    cred = {"type": "password", "value": password, "temporary": False}
+    code, resp = http_json(
+        f"{kc_url}/admin/realms/{realm}/users/{uid}/reset-password", method="PUT", data=cred, headers=hdrs
+    )
+    if code not in (200, 204):
+        raise RuntimeError(f"Failed setting password for {username}: {code} {resp}")
+
+
+def generate_litellm_key(litellm_url: str, master_key: str, username: str, rpm_limit: int, max_budget: float) -> str:
+    hdrs = {"Authorization": f"Bearer {master_key}"}
+    alias = f"workshop-{username}"
+    payload = {
+        "user_id": username,
+        "key_alias": alias,
+        "rpm_limit": rpm_limit,
+        "max_budget": max_budget,
+    }
+    code, resp = http_json(f"{litellm_url}/key/generate", method="POST", data=payload, headers=hdrs)
+    if code == 400 and "already exists" in str(resp):
+        http_json(f"{litellm_url}/key/delete", method="POST", data={"key_aliases": [alias]}, headers=hdrs)
+        code, resp = http_json(f"{litellm_url}/key/generate", method="POST", data=payload, headers=hdrs)
+    if code != 200 or "key" not in resp:
+        raise RuntimeError(f"Failed generating LiteLLM key for {username}: {code} {resp}")
+    return resp["key"]
+
+
+def provision_pgvector_user(pg_pod: str, pg_admin_user: str, pg_admin_pw: str, username: str, password: str) -> str:
+    db_name = f"db_{username}"
+    sql = f"""
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{username}') THEN
+    CREATE ROLE {username} LOGIN PASSWORD '{password}' NOSUPERUSER NOCREATEDB NOCREATEROLE;
+  ELSE
+    ALTER ROLE {username} WITH PASSWORD '{password}';
+  END IF;
+END $$;
+"""
+    run(["kubectl", "exec", "-i", "-n", "pgvector", pg_pod, "--", "env", f"PGPASSWORD={pg_admin_pw}", "psql", "-U", pg_admin_user, "-d", "postgres", "-v", "ON_ERROR_STOP=1"], input_text=sql)
+
+    exists = run(["kubectl", "exec", "-n", "pgvector", pg_pod, "--", "env", f"PGPASSWORD={pg_admin_pw}", "psql", "-U", pg_admin_user, "-d", "postgres", "-tAc", f"SELECT 1 FROM pg_database WHERE datname='{db_name}'"])
+    if exists != "1":
+        run(["kubectl", "exec", "-n", "pgvector", pg_pod, "--", "env", f"PGPASSWORD={pg_admin_pw}", "psql", "-U", pg_admin_user, "-d", "postgres", "-c", f"CREATE DATABASE {db_name} OWNER {username};"])
+
+    db_sql = f"""
+REVOKE CONNECT ON DATABASE {db_name} FROM PUBLIC;
+GRANT CONNECT ON DATABASE {db_name} TO {username};
+CREATE EXTENSION IF NOT EXISTS vector;
+"""
+    run(["kubectl", "exec", "-i", "-n", "pgvector", pg_pod, "--", "env", f"PGPASSWORD={pg_admin_pw}", "psql", "-U", pg_admin_user, "-d", db_name, "-v", "ON_ERROR_STOP=1"], input_text=db_sql)
+    return db_name
+
+
+def provision_redis_user(redis_pod: str, redis_admin_pw: str, username: str, password: str) -> None:
+    cmd = [
+        "kubectl", "exec", "-n", "redis", redis_pod, "--",
+        "redis-cli", "-a", redis_admin_pw, "--no-auth-warning",
+        "ACL", "SETUSER", username, "on", f">{password}",
+        f"~{username}:*", "+@read", "+@write", "+@search", "+@connection",
+        "-FLUSHALL", "-FLUSHDB", "-CONFIG", "-SHUTDOWN", "-ACL",
+    ]
+    run(cmd)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Provision isolated workshop users.")
+    parser.add_argument("--count", type=int, default=50)
+    parser.add_argument("--domain", default="example.com")
+    parser.add_argument("--litellm-host", default="litellm")
+    parser.add_argument("--realm", default="agent-toolkit")
+    parser.add_argument("--client-id", default="agent-toolkit-client")
+    parser.add_argument("--rpm-limit", type=int, default=15)
+    parser.add_argument("--max-budget", type=float, default=20.0)
+    parser.add_argument("--skip-platform-realm", action="store_true", help="Do not sync users to platform realm (disables Langfuse UI SSO)")
+    parser.add_argument("--output-dir", default="/home/sysadmin/workshop-users")
+    args = parser.parse_args()
+
+    os.makedirs(args.output_dir, exist_ok=True)
+    kc_url = f"https://keycloak.{args.domain}"
+    litellm_url = f"https://{args.litellm_host}.{args.domain}"
+
+    kc_admin_user = k8s_secret_field("keycloak", "keycloak-admin-secret", "username")
+    kc_admin_pw = k8s_secret_field("keycloak", "keycloak-admin-secret", "password")
+    litellm_master_key = k8s_secret_field("litellm", "litellm-master-key", "master_key")
+    pg_admin_user = k8s_secret_field("pgvector", "pgvector-credentials", "POSTGRES_USER")
+    pg_admin_pw = k8s_secret_field("pgvector", "pgvector-credentials", "POSTGRES_PASSWORD")
+    redis_admin_pw = k8s_secret_field("redis", "redis-stack-server-credentials", "REDIS_PASSWORD")
+
+    pg_pod = run(["kubectl", "get", "pod", "-n", "pgvector", "-l", "app.kubernetes.io/name=pgvector", "-o", "jsonpath={.items[0].metadata.name}"])
+    redis_pod = "redis-stack-server-0"
+
+    status, tok_resp = http_json(
+        f"{kc_url}/realms/master/protocol/openid-connect/token",
+        method="POST",
+        form={"client_id": "admin-cli", "grant_type": "password", "username": kc_admin_user, "password": kc_admin_pw},
+    )
+    if status != 200 or "access_token" not in tok_resp:
+        raise RuntimeError(f"Keycloak admin login failed: {status} {tok_resp}")
+    kc_token = tok_resp["access_token"]
+    ensure_keycloak_client(kc_url, kc_token, args.realm, args.client_id)
+
+    # Create a shared read-only LiteLLM viewer user (idempotent)
+    http_json(
+        f"{litellm_url}/user/new",
+        method="POST",
+        data={"user_id": "workshop-viewer", "user_email": "viewer@workshop.local", "user_role": "proxy_admin_viewer", "auto_create_key": True},
+        headers={"Authorization": f"Bearer {litellm_master_key}"},
+    )
+
+    rows = []
+    for i in range(1, args.count + 1):
+        if i % 20 == 1 and i > 1:
+            _, tok_resp = http_json(
+                f"{kc_url}/realms/master/protocol/openid-connect/token",
+                method="POST",
+                form={"client_id": "admin-cli", "grant_type": "password", "username": kc_admin_user, "password": kc_admin_pw},
+            )
+            kc_token = tok_resp["access_token"]
+        username = f"user{i:02d}"
+        kc_pw = gen_password()
+        db_pw = gen_password()
+        redis_pw = gen_password()
+
+        ensure_keycloak_user(kc_url, kc_token, args.realm, username, kc_pw)
+        if not args.skip_platform_realm:
+            # Also provision into `platform` realm (no admin groups) for read-only Langfuse UI VIEWER SSO
+            ensure_keycloak_user(kc_url, kc_token, "platform", username, kc_pw)
+        vkey = generate_litellm_key(litellm_url, litellm_master_key, username, args.rpm_limit, args.max_budget)
+        db_name = provision_pgvector_user(pg_pod, pg_admin_user, pg_admin_pw, username, db_pw)
+        provision_redis_user(redis_pod, redis_admin_pw, username, redis_pw)
+
+        env_content = "\n".join([
+            f"WORKSHOP_USER={username}",
+            f"OPENAI_API_BASE={litellm_url}/v1",
+            f"OPENAI_API_KEY={vkey}",
+            f"KEYCLOAK_TOKEN_URL={kc_url}/realms/{args.realm}/protocol/openid-connect/token",
+            f"KEYCLOAK_CLIENT_ID={args.client_id}",
+            f"KEYCLOAK_USERNAME={username}",
+            f"KEYCLOAK_PASSWORD={kc_pw}",
+            f"SANDBOX_URL=https://sandbox.{args.domain}",
+            f"DATABASE_URL=postgresql://{username}:{db_pw}@pg.{args.domain}:5432/{db_name}?sslmode=require",
+            f"REDIS_URL=rediss://{username}:{redis_pw}@redis.{args.domain}:6379",
+            f"REDIS_PREFIX={username}:",
+            f"LANGFUSE_URL=https://langfuse.{args.domain}",
+            f"LITELLM_UI_URL=https://litellm-ui.{args.domain}",
+            "",
+        ])
+        with open(os.path.join(args.output_dir, f"{username}.env"), "w", encoding="utf-8") as fh:
+            fh.write(env_content)
+
+        rows.append([username, kc_pw, vkey, db_name, db_pw, redis_pw])
+        print(f"[{i}/{args.count}] Provisioned {username}")
+
+    run(["kubectl", "exec", "-n", "redis", redis_pod, "--", "redis-cli", "-a", redis_admin_pw, "--no-auth-warning", "ACL", "SAVE"])
+
+    csv_path = os.path.join(args.output_dir, "summary.csv")
+    with open(csv_path, "w", newline="", encoding="utf-8") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["username", "keycloak_password", "litellm_vkey", "pg_database", "pg_password", "redis_password"])
+        writer.writerows(rows)
+    print(f"Done. Per-user .env files and summary written to {args.output_dir}")
+
+
+if __name__ == "__main__":
+    main()

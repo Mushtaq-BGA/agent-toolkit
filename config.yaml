@@ -82,6 +82,12 @@ litellm_allowed_namespaces:
 keycloak_agent_realm: "agent-toolkit"
 
 # --- Workshop (optional — disabled by default) ---
-# Exposes Agent Sandbox (Keycloak JWT), pgvector (TLS), and Redis (TLS) through eg-gateway.
+# Exposes Agent Sandbox (Keycloak JWT), pgvector (TLS), and Redis (TLS) through eg-gateway,
+# and optionally provisions isolated per-user credentials (.env files).
 workshop_enabled: false
 workshop_sandbox_max_pods: "80"
+workshop_provision_users: true
+workshop_user_count: 50
+workshop_user_rpm_limit: 60
+workshop_user_max_budget: 20.0
+workshop_langfuse_sso_enabled: true
