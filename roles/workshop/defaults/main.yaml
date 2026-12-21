@@ -10,6 +10,7 @@
 
 workshop_enabled: false
 workshop_sandbox_max_pods: "80"
+workshop_sandbox_router_replicas: 6
 workshop_db_tls_secret: "workshop-db-tls"
 workshop_keycloak_client_id: "agent-toolkit-client"
 

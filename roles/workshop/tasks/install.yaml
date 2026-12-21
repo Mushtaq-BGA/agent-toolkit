@@ -99,6 +99,15 @@
     state: present
     definition: "{{ lookup('ansible.builtin.template', 'workshop-exposure.yaml.j2') | from_yaml_all | list }}"
 
+- name: "workshop | Scale sandbox-router for concurrent workshop load"
+  kubernetes.core.k8s_scale:
+    api_version: apps/v1
+    kind: Deployment
+    name: sandbox-router
+    namespace: "{{ agent_sandbox_namespace }}"
+    replicas: "{{ workshop_sandbox_router_replicas | int }}"
+    wait: true
+
 # Uses argv instead of a Kubernetes module because user provisioning spans Keycloak REST, LiteLLM API, psql, and redis-cli
 - name: "workshop | Provision isolated workshop users and .env files"
   vars:
