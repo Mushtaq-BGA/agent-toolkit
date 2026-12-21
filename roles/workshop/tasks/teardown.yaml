@@ -19,6 +19,12 @@
     - {api: security.istio.io/v1, kind: AuthorizationPolicy, name: allow-eg-gateway-sandbox, ns: "{{ agent_sandbox_namespace }}"}
     - {api: cert-manager.io/v1, kind: Certificate, name: "{{ workshop_db_tls_secret }}", ns: "{{ gateway_namespace | default('envoy-gateway-system') }}"}
     - {api: v1, kind: Secret, name: sandbox-gateway-proxy-token, ns: "{{ agent_sandbox_namespace }}"}
+    - {api: apps/v1, kind: Deployment, name: workshop-claim-proxy, ns: "{{ agent_sandbox_namespace }}"}
+    - {api: v1, kind: Service, name: workshop-claim-proxy, ns: "{{ agent_sandbox_namespace }}"}
+    - {api: v1, kind: ConfigMap, name: workshop-claim-proxy-code, ns: "{{ agent_sandbox_namespace }}"}
+    - {api: rbac.authorization.k8s.io/v1, kind: RoleBinding, name: workshop-claim-proxy, ns: "{{ agent_sandbox_namespace }}"}
+    - {api: rbac.authorization.k8s.io/v1, kind: Role, name: workshop-claim-proxy, ns: "{{ agent_sandbox_namespace }}"}
+    - {api: v1, kind: ServiceAccount, name: workshop-claim-proxy, ns: "{{ agent_sandbox_namespace }}"}
   failed_when: false
 
 - name: "workshop | Remove pgvector-tcp and redis-tls listeners from eg-gateway"

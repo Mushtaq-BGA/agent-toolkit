@@ -74,20 +74,83 @@ def get_keycloak_jwt(verify_tls: bool = False) -> str:
     return token
 
 
+class _RemoteCommandResult:
+    def __init__(self, data: dict):
+        self.stdout = data.get("stdout", "")
+        self.stderr = data.get("stderr", "")
+        self.exit_code = data.get("exit_code", 0)
+
+
+class _RemoteCommands:
+    def __init__(self, sandbox: "_RemoteSandbox"):
+        self._sb = sandbox
+
+    def run(self, command: str) -> _RemoteCommandResult:
+        import time
+
+        for attempt in range(4):
+            r = self._sb._hc.post(
+                f"{self._sb._url}/execute",
+                json={"command": command},
+                headers={
+                    "Authorization": f"Bearer {self._sb._jwt}",
+                    "X-Sandbox-ID": self._sb.sandbox_id,
+                    "X-Sandbox-Namespace": self._sb.namespace,
+                    "X-Sandbox-Port": "8888",
+                },
+            )
+            if r.status_code == 502 and attempt < 3:
+                time.sleep(1.0)
+                continue
+            r.raise_for_status()
+            return _RemoteCommandResult(r.json())
+
+
+class _RemoteSandbox:
+    """Zero-kubeconfig Agent Sandbox handle backed by workshop-claim-proxy + sandbox-router."""
+    def __init__(self, base_url: str, jwt_token: str, claim_name: str, sandbox_id: str, namespace: str, verify_tls: bool):
+        self._url = base_url.rstrip("/")
+        self._jwt = jwt_token
+        self._claim_name = claim_name
+        self.sandbox_id = sandbox_id
+        self.namespace = namespace
+        self._hc = get_http_client(verify_tls=verify_tls, timeout=180.0)
+        self.commands = _RemoteCommands(self)
+
+    def terminate(self) -> None:
+        try:
+            self._hc.delete(
+                f"{self._url}/workshop/sandboxes/{self._claim_name}",
+                headers={"Authorization": f"Bearer {self._jwt}"},
+            )
+        finally:
+            self._hc.close()
+
+
 def create_user_sandbox(
     warmpool: str = "python-pool",
     namespace: str = "agent-sandbox-system",
     verify_tls: bool = False,
 ):
-    """Claim an Agent Sandbox using the participant's Keycloak JWT."""
+    """Claim an Agent Sandbox using only the participant's Keycloak JWT (no kubeconfig required)."""
     jwt_token = get_keycloak_jwt(verify_tls=verify_tls)
-    sb_client = SandboxClient(
-        connection_config=SandboxDirectConnectionConfig(api_url=os.environ["SANDBOX_URL"])
+    base_url = os.environ["SANDBOX_URL"].rstrip("/")
+    with get_http_client(verify_tls=verify_tls, timeout=150.0) as hc:
+        r = hc.post(
+            f"{base_url}/workshop/sandboxes",
+            json={"warmpool": warmpool, "namespace": namespace},
+            headers={"Authorization": f"Bearer {jwt_token}"},
+        )
+        r.raise_for_status()
+        info = r.json()
+    return _RemoteSandbox(
+        base_url=base_url,
+        jwt_token=jwt_token,
+        claim_name=info["claim_name"],
+        sandbox_id=info["sandbox_id"],
+        namespace=info["namespace"],
+        verify_tls=verify_tls,
     )
-    sandbox = sb_client.create_sandbox(warmpool=warmpool, namespace=namespace)
-    sandbox.connector.session.verify = verify_tls
-    sandbox.connector.session.headers["Authorization"] = f"Bearer {jwt_token}"
-    return sandbox
 
 
 def animate_hybrid_router_distribution(client, prompts, model: str = "hybrid-router", max_tokens: int = 96) -> None:
