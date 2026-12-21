@@ -85,7 +85,7 @@ keycloak_agent_realm: "agent-toolkit"
 # Exposes Agent Sandbox (Keycloak JWT), pgvector (TLS), and Redis (TLS) through eg-gateway,
 # and optionally provisions isolated per-user credentials (.env files).
 workshop_enabled: false
-workshop_sandbox_max_pods: "80"
+workshop_sandbox_max_pods: "120"
 workshop_provision_users: true
 workshop_user_count: 50
 workshop_user_rpm_limit: 60
