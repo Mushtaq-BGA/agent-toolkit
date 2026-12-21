@@ -1,6 +1,6 @@
 # Intel® Agent Toolkit — Modular Workshop Notebooks
 
-> **Prerequisite:** These notebooks require the **Intel® Agent Toolkit** stack to be installed on either a **local Intel® Xeon®** or a **remote Intel® Xeon®** server (via [Toolkit Manager](https://github.com/intel/toolkit-manager): `./toolkit_manager.sh install agent-toolkit`).
+> **Prerequisite:** These notebooks require the **[Intel® Agent Toolkit](https://github.com/intel/agent-toolkit)** stack to be installed on either a **local Intel® Xeon®** or a **remote Intel® Xeon®** server.
 > - **Remote Xeon (Workshop Mode):** Enable `workshop_enabled: true` and `pgvector_tls_enabled: true` so participants can connect from their laptops using `userXX.env`.
 > - **Local Xeon:** Run directly on the Xeon host (or with `workshop_enabled: true` / `kubectl port-forward`).
 
