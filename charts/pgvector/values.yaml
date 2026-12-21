@@ -32,6 +32,11 @@ resources:
 postgresql:
   parameters: {}
 
+# Optional TLS for external TCP exposure (mount a Secret with tls.crt and tls.key)
+tls:
+  enabled: false
+  secretName: ""
+
 tolerations:
   - key: "node-role.kubernetes.io/control-plane"
     operator: "Exists"

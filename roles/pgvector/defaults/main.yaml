@@ -30,3 +30,9 @@ pgvector_resources:
     memory: "2Gi"
 # PostgreSQL server settings, e.g. max_connections: 600; empty keeps the image defaults
 pgvector_parameters: {}
+
+# Optional TLS certificate issued by cert-manager for external TCP exposure
+pgvector_tls_enabled: false
+pgvector_tls_secret_name: "pgvector-tls"
+pgvector_tls_hostname: "pg.{{ base_domain_name | default('example.com') }}"
+pgvector_tls_issuer_name: "gateway-issuer"

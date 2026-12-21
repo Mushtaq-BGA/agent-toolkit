@@ -1,0 +1,141 @@
+---
+# 1. Agent Sandbox HTTPRoute (strips user JWT, injects internal SA token for TokenReview)
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: sandbox-external
+  namespace: {{ agent_sandbox_namespace }}
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: {{ gateway_name }}
+      namespace: {{ gateway_namespace }}
+  hostnames:
+    - "sandbox.{{ base_domain_name }}"
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      filters:
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            set:
+              - name: Authorization
+                value: "Bearer {{ _sandbox_sa_token }}"
+      backendRefs:
+        - name: sandbox-router-svc
+          port: 8080
+---
+# 2. Enforce Keycloak JWT on sandbox-external at Envoy edge before header rewrite
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: sandbox-jwt-auth
+  namespace: {{ agent_sandbox_namespace }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: sandbox-external
+  jwt:
+    providers:
+      - name: keycloak
+        issuer: "https://keycloak.{{ base_domain_name }}/realms/{{ keycloak_agent_realm }}"
+        audiences:
+          - "{{ keycloak_client_id }}"
+        remoteJWKS:
+          uri: "http://keycloak-service.{{ keycloak_namespace }}.svc.cluster.local:8080/realms/{{ keycloak_agent_realm }}/protocol/openid-connect/certs"
+---
+# 3. Cap sandbox pods to protect single Xeon from runaway loops
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: sandbox-workshop-quota
+  namespace: {{ agent_sandbox_namespace }}
+spec:
+  hard:
+    pods: {{ workshop_sandbox_max_pods | quote }}
+---
+# 4. TCPRoute -> pgvector (Postgres handles TLS via STARTTLS)
+apiVersion: gateway.networking.k8s.io/v1
+kind: TCPRoute
+metadata:
+  name: pgvector-external
+  namespace: {{ pgvector_namespace }}
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: {{ gateway_name }}
+      namespace: {{ gateway_namespace }}
+      sectionName: pgvector-tcp
+  rules:
+    - backendRefs:
+        - name: pgvector
+          port: 5432
+---
+# 5. TCPRoute -> Redis Stack (TLS terminated at eg-gateway)
+apiVersion: gateway.networking.k8s.io/v1
+kind: TCPRoute
+metadata:
+  name: redis-external
+  namespace: {{ redis_stack_namespace }}
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: {{ gateway_name }}
+      namespace: {{ gateway_namespace }}
+      sectionName: redis-tls
+  rules:
+    - backendRefs:
+        - name: redis-stack-server
+          port: 6379
+---
+# 6. Allow eg-gateway in Istio ambient mesh to reach pgvector, redis, and sandbox-router
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: allow-eg-gateway-pgvector
+  namespace: {{ pgvector_namespace }}
+spec:
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            namespaces: ["{{ gateway_namespace }}"]
+      to:
+        - operation:
+            ports: ["5432"]
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: allow-eg-gateway-redis
+  namespace: {{ redis_stack_namespace }}
+spec:
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            namespaces: ["{{ gateway_namespace }}"]
+      to:
+        - operation:
+            ports: ["6379"]
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: allow-eg-gateway-sandbox
+  namespace: {{ agent_sandbox_namespace }}
+spec:
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            namespaces: ["{{ gateway_namespace }}"]
+      to:
+        - operation:
+            ports: ["8080"]

@@ -59,6 +59,25 @@
     wait: true
   when: ((_pgvector_release.status | default({}, true)).status | default('') | lower) == 'failed'
 
+- name: "pgvector | Issue TLS certificate for Postgres"
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: cert-manager.io/v1
+      kind: Certificate
+      metadata:
+        name: "{{ pgvector_tls_secret_name }}"
+        namespace: "{{ pgvector_namespace }}"
+      spec:
+        secretName: "{{ pgvector_tls_secret_name }}"
+        issuerRef:
+          name: "{{ pgvector_tls_issuer_name }}"
+          kind: ClusterIssuer
+        dnsNames:
+          - "{{ pgvector_tls_hostname }}"
+          - "pgvector.{{ pgvector_namespace }}.svc.cluster.local"
+  when: pgvector_tls_enabled | bool
+
 - name: "pgvector | Install via Helm"
   kubernetes.core.helm:
     name: "{{ pgvector_release_name }}"
@@ -80,6 +99,9 @@
       resources: "{{ pgvector_resources }}"
       postgresql:
         parameters: "{{ pgvector_parameters }}"
+      tls:
+        enabled: "{{ pgvector_tls_enabled | bool }}"
+        secretName: "{{ pgvector_tls_secret_name }}"
   register: _pgvector_helm
   no_log: true
   ignore_errors: true

@@ -21,12 +21,20 @@ spec:
         - name: pgvector
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          {{- with .Values.postgresql.parameters }}
+          {{- if or .Values.postgresql.parameters .Values.tls.enabled }}
           # Each parameter becomes postgres -c key=value
           args:
-            {{- range $k, $v := . }}
+            {{- range $k, $v := .Values.postgresql.parameters }}
             - "-c"
             - "{{ $k }}={{ $v }}"
+            {{- end }}
+            {{- if .Values.tls.enabled }}
+            - "-c"
+            - "ssl=on"
+            - "-c"
+            - "ssl_cert_file=/etc/pgvector/tls/tls.crt"
+            - "-c"
+            - "ssl_key_file=/etc/pgvector/tls/tls.key"
             {{- end }}
           {{- end }}
           ports:
@@ -60,6 +68,11 @@ spec:
               subPath: pgdata
             - name: init-scripts
               mountPath: /docker-entrypoint-initdb.d
+            {{- if .Values.tls.enabled }}
+            - name: pgvector-tls
+              mountPath: /etc/pgvector/tls
+              readOnly: true
+            {{- end }}
           # initdb on slow storage (NFS) can outlast the liveness window; a restart mid-init leaves a broken cluster
           startupProbe:
             exec:
@@ -92,6 +105,12 @@ spec:
         - name: init-scripts
           configMap:
             name: {{ include "pgvector.fullname" . }}-init
+        {{- if .Values.tls.enabled }}
+        - name: pgvector-tls
+          secret:
+            secretName: {{ .Values.tls.secretName }}
+            defaultMode: 0600
+        {{- end }}
   volumeClaimTemplates:
     - metadata:
         name: data
