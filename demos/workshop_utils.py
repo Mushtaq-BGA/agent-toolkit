@@ -213,3 +213,48 @@ def animate_hybrid_router_distribution(client, prompts, model: str = "hybrid-rou
         target_counts[target_id] += 1
         recent_log.append((tier, prompt, dt, toks))
         handle.update(_render(tier, prompt, idx, len(prompts), f"Completed {idx}/{len(prompts)}" if idx == len(prompts) else f"Dispatched → {tier_meta[tier]['model']}"))
+
+
+def launch_agent_chat(langgraph_app=None, crew_llm=None) -> None:
+    """Display an interactive notebook chat widget for LangGraph (Code + Sandbox) and CrewAI."""
+    import ipywidgets as widgets
+    from IPython.display import display
+
+    options = []
+    if langgraph_app is not None:
+        options.append("LangGraph (Code + Agent Sandbox)")
+    if crew_llm is not None:
+        options.append("CrewAI (Researcher -> Architect)")
+    if not options:
+        raise ValueError("Provide at least one of langgraph_app or crew_llm.")
+
+    mode = widgets.Dropdown(options=options, description="Agent:")
+    prompt_box = widgets.Text(
+        placeholder="Ask LangGraph to write & run Python, or ask CrewAI a question...",
+        layout=widgets.Layout(width="75%"),
+    )
+    send_btn = widgets.Button(description="Send", button_style="primary")
+    out = widgets.Output(layout=widgets.Layout(border="1px solid #334155", padding="8px", max_height="380px", overflow_y="auto"))
+
+    def _run_turn(_=None):
+        q = prompt_box.value.strip()
+        if not q:
+            return
+        prompt_box.value = ""
+        with out:
+            print(f"\nYou [{mode.value}]: {q}")
+            if mode.value.startswith("LangGraph"):
+                res = langgraph_app.invoke({"task": q, "code": "", "output": ""})
+                print(f"Generated code:\n{res['code']}\n")
+                print(f"Sandbox output:\n{res['output'].strip()}")
+            else:
+                from crewai import Agent, Task, Crew
+                researcher = Agent(role="Xeon AI Researcher", goal="Answer accurately and concisely", backstory="Expert in Xeon AI, Kubernetes, and agentic systems.", llm=crew_llm)
+                architect = Agent(role="AI Platform Architect", goal="Turn findings into a clear, actionable answer", backstory="Expert in LiteLLM, Redis, pgvector, and Agent Sandbox.", llm=crew_llm)
+                t1 = Task(description=q, expected_output="Concise technical findings.", agent=researcher)
+                t2 = Task(description="Synthesize a clear final response for the user.", expected_output="Clear final response.", agent=architect, context=[t1])
+                print(Crew(agents=[researcher, architect], tasks=[t1, t2], verbose=False).kickoff())
+
+    send_btn.on_click(_run_turn)
+    prompt_box.on_submit(_run_turn)
+    display(widgets.VBox([mode, widgets.HBox([prompt_box, send_btn]), out]))
