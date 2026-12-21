@@ -192,7 +192,8 @@ def animate_hybrid_router_distribution(client, prompts, model: str = "hybrid-rou
         )
 
     for idx, (tier, prompt) in enumerate(prompts, 1):
-        handle.update(_render(tier, prompt, idx - 1, len(prompts), f"Routing {tier}…"))
+        if handle is not None:
+            handle.update(_render(tier, prompt, idx - 1, len(prompts), f"Routing {tier}…"))
         t0 = time.perf_counter()
         raw = client.chat.completions.with_raw_response.create(
             model=model,
@@ -212,7 +213,11 @@ def animate_hybrid_router_distribution(client, prompts, model: str = "hybrid-rou
         tier_counts[tier] += 1
         target_counts[target_id] += 1
         recent_log.append((tier, prompt, dt, toks))
-        handle.update(_render(tier, prompt, idx, len(prompts), f"Completed {idx}/{len(prompts)}" if idx == len(prompts) else f"Dispatched → {tier_meta[tier]['model']}"))
+        status_msg = f"Completed {idx}/{len(prompts)}" if idx == len(prompts) else f"Dispatched → {tier_meta[tier]['model']}"
+        if handle is not None:
+            handle.update(_render(tier, prompt, idx, len(prompts), status_msg))
+    if handle is None:
+        print(f"Hybrid Router Flow: {len(prompts)}/{len(prompts)} completed.")
 
 
 def launch_agent_chat(langgraph_app=None, crew_llm=None) -> None:
