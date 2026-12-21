@@ -39,6 +39,9 @@ def get_redis_client(verify_tls: bool = False) -> redis.Redis:
         os.environ["REDIS_URL"],
         ssl_cert_reqs=ssl.CERT_NONE if not verify_tls else ssl.CERT_REQUIRED,
         decode_responses=True,
+        socket_connect_timeout=30,
+        socket_timeout=30,
+        retry_on_timeout=True,
     )
 
 
