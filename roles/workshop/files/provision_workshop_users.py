@@ -179,7 +179,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Provision isolated workshop users.")
     parser.add_argument("--count", type=int, default=50)
     parser.add_argument("--domain", default="example.com")
-    parser.add_argument("--litellm-host", default="litellm")
+    parser.add_argument("--auth-mode", choices=["litellm", "keycloak"], default="litellm")
+    parser.add_argument("--litellm-host", default="agents")
+    parser.add_argument("--inference-host", default="inference")
     parser.add_argument("--realm", default="agent-toolkit")
     parser.add_argument("--client-id", default="agent-toolkit-client")
     parser.add_argument("--rpm-limit", type=int, default=15)
@@ -191,10 +193,15 @@ def main() -> None:
     os.makedirs(args.output_dir, exist_ok=True)
     kc_url = f"https://keycloak.{args.domain}"
     litellm_url = f"https://{args.litellm_host}.{args.domain}"
+    api_base_url = f"{litellm_url}/v1" if args.auth_mode == "litellm" else f"https://{args.inference_host}.{args.domain}/v1"
 
     kc_admin_user = k8s_secret_field("keycloak", "keycloak-admin-secret", "username")
     kc_admin_pw = k8s_secret_field("keycloak", "keycloak-admin-secret", "password")
-    litellm_master_key = k8s_secret_field("litellm", "litellm-master-key", "master_key")
+    litellm_master_key = (
+        k8s_secret_field("litellm", "litellm-master-key", "master_key")
+        if args.auth_mode == "litellm"
+        else ""
+    )
     pg_admin_user = k8s_secret_field("pgvector", "pgvector-credentials", "POSTGRES_USER")
     pg_admin_pw = k8s_secret_field("pgvector", "pgvector-credentials", "POSTGRES_PASSWORD")
     redis_admin_pw = k8s_secret_field("redis", "redis-stack-server-credentials", "REDIS_PASSWORD")
@@ -212,13 +219,14 @@ def main() -> None:
     kc_token = tok_resp["access_token"]
     ensure_keycloak_client(kc_url, kc_token, args.realm, args.client_id)
 
-    # Create a shared read-only LiteLLM viewer user (idempotent)
-    http_json(
-        f"{litellm_url}/user/new",
-        method="POST",
-        data={"user_id": "workshop-viewer", "user_email": "viewer@workshop.local", "user_role": "proxy_admin_viewer", "auto_create_key": True},
-        headers={"Authorization": f"Bearer {litellm_master_key}"},
-    )
+    if args.auth_mode == "litellm":
+        # Create a shared read-only LiteLLM viewer user (idempotent)
+        http_json(
+            f"{litellm_url}/user/new",
+            method="POST",
+            data={"user_id": "workshop-viewer", "user_email": "viewer@workshop.local", "user_role": "proxy_admin_viewer", "auto_create_key": True},
+            headers={"Authorization": f"Bearer {litellm_master_key}"},
+        )
 
     rows = []
     for i in range(1, args.count + 1):
@@ -238,13 +246,18 @@ def main() -> None:
         if not args.skip_platform_realm:
             # Also provision into `platform` realm (no admin groups) for read-only Langfuse UI VIEWER SSO
             ensure_keycloak_user(kc_url, kc_token, "platform", username, kc_pw)
-        vkey = generate_litellm_key(litellm_url, litellm_master_key, username, args.rpm_limit, args.max_budget)
+        vkey = (
+            generate_litellm_key(litellm_url, litellm_master_key, username, args.rpm_limit, args.max_budget)
+            if args.auth_mode == "litellm"
+            else "use-keycloak-jwt"
+        )
         db_name = provision_pgvector_user(pg_pod, pg_admin_user, pg_admin_pw, username, db_pw)
         provision_redis_user(redis_pod, redis_admin_pw, username, redis_pw)
 
         env_content = "\n".join([
             f"WORKSHOP_USER={username}",
-            f"OPENAI_API_BASE={litellm_url}/v1",
+            f"AUTH_MODE={args.auth_mode}",
+            f"OPENAI_API_BASE={api_base_url}",
             f"OPENAI_API_KEY={vkey}",
             f"KEYCLOAK_TOKEN_URL={kc_url}/realms/{args.realm}/protocol/openid-connect/token",
             f"KEYCLOAK_CLIENT_ID={args.client_id}",

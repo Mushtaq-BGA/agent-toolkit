@@ -101,14 +101,18 @@
 
 # Uses argv instead of a Kubernetes module because user provisioning spans Keycloak REST, LiteLLM API, psql, and redis-cli
 - name: "workshop | Provision isolated workshop users and .env files"
+  vars:
+    _auth_mode: "{{ 'litellm' if (auth_provider | default('keycloak')) == 'litellm' else 'keycloak' }}"
   ansible.builtin.command:
     argv: >-
       {{ [
         'python3', role_path + '/files/provision_workshop_users.py',
         '--domain', base_domain_name,
+        '--auth-mode', _auth_mode,
         '--realm', keycloak_agent_realm,
         '--client-id', workshop_keycloak_client_id,
         '--litellm-host', workshop_litellm_host,
+        '--inference-host', workshop_inference_host,
         '--count', (workshop_user_count | string),
         '--rpm-limit', (workshop_user_rpm_limit | string),
         '--max-budget', (workshop_user_max_budget | string),
