@@ -190,6 +190,34 @@ def provision_redis_user(redis_pod: str, redis_admin_pw: str, username: str, pas
     run(cmd)
 
 
+def preclaim_sandbox(username: str, namespace: str = "agent-sandbox-system", warmpool: str = "python-pool") -> str:
+    """Create a persistent per-user SandboxClaim from the warmpool and return its Sandbox ID."""
+    import time
+
+    claim_name = f"workshop-{username}"
+    manifest = json.dumps({
+        "apiVersion": "extensions.agents.x-k8s.io/v1beta1",
+        "kind": "SandboxClaim",
+        "metadata": {
+            "name": claim_name,
+            "namespace": namespace,
+            "labels": {"app.kubernetes.io/managed-by": "workshop", "workshop-user": username},
+        },
+        "spec": {"warmPoolRef": {"name": warmpool}},
+    })
+    run(["kubectl", "apply", "-f", "-"], input_text=manifest)
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        raw = run(["kubectl", "get", "sandboxclaim", claim_name, "-n", namespace, "-o", "json"])
+        st = json.loads(raw).get("status") or {}
+        conds = st.get("conditions") or []
+        if any(c.get("type") == "Ready" and c.get("status") == "True" for c in conds):
+            sb = st.get("sandbox") or {}
+            return sb.get("name") or sb.get("Name") or claim_name
+        time.sleep(0.5)
+    raise RuntimeError(f"Timed out waiting for SandboxClaim {claim_name}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Provision isolated workshop users.")
     parser.add_argument("--count", type=int, default=50)
@@ -203,6 +231,7 @@ def main() -> None:
     parser.add_argument("--max-budget", type=float, default=20.0)
     parser.add_argument("--skip-platform-realm", action="store_true", help="Do not sync users to platform realm (disables Langfuse UI SSO)")
     parser.add_argument("--headlamp-viewer", action="store_true", help="Add users to platform-viewers group for read-only Headlamp access")
+    parser.add_argument("--preclaim-sandboxes", action="store_true", help="Pre-claim one dedicated SandboxClaim per user from python-pool")
     parser.add_argument("--output-dir", default="/home/sysadmin/workshop-users")
     args = parser.parse_args()
 
@@ -271,8 +300,9 @@ def main() -> None:
         )
         db_name = provision_pgvector_user(pg_pod, pg_admin_user, pg_admin_pw, username, db_pw)
         provision_redis_user(redis_pod, redis_admin_pw, username, redis_pw)
+        sandbox_id = preclaim_sandbox(username) if args.preclaim_sandboxes else ""
 
-        env_content = "\n".join([
+        env_lines = [
             f"WORKSHOP_USER={username}",
             f"AUTH_MODE={args.auth_mode}",
             f"OPENAI_API_BASE={api_base_url}",
@@ -288,8 +318,10 @@ def main() -> None:
             f"LANGFUSE_URL=https://langfuse.{args.domain}",
             f"HEADLAMP_URL=https://headlamp.{args.domain}",
             f"LITELLM_UI_URL=https://litellm-ui.{args.domain}",
-            "",
-        ])
+        ]
+        if sandbox_id:
+            env_lines.extend([f"SANDBOX_ID={sandbox_id}", "SANDBOX_NAMESPACE=agent-sandbox-system"])
+        env_content = "\n".join(env_lines) + "\n"
         with open(os.path.join(args.output_dir, f"{username}.env"), "w", encoding="utf-8") as fh:
             fh.write(env_content)
 

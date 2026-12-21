@@ -127,7 +127,8 @@
         '--max-budget', (workshop_user_max_budget | string),
         '--output-dir', workshop_users_output_dir
       ] + ([] if (workshop_langfuse_sso_enabled | bool) else ['--skip-platform-realm'])
-        + (['--headlamp-viewer'] if (workshop_headlamp_viewer_enabled | bool and workshop_langfuse_sso_enabled | bool) else []) }}
+        + (['--headlamp-viewer'] if (workshop_headlamp_viewer_enabled | bool and workshop_langfuse_sso_enabled | bool) else [])
+        + (['--preclaim-sandboxes'] if (workshop_preclaim_sandboxes | bool) else []) }}
   when: workshop_provision_users | bool
   changed_when: true
   no_log: true

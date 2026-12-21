@@ -107,11 +107,12 @@ class _RemoteCommands:
 
 
 class _RemoteSandbox:
-    """Zero-kubeconfig Agent Sandbox handle backed by workshop-claim-proxy + sandbox-router."""
-    def __init__(self, base_url: str, jwt_token: str, claim_name: str, sandbox_id: str, namespace: str, verify_tls: bool):
+    """Zero-kubeconfig Agent Sandbox handle using a pre-claimed sandbox or workshop-claim-proxy."""
+    def __init__(self, base_url: str, jwt_token: str, claim_name: str, sandbox_id: str, namespace: str, verify_tls: bool, persistent: bool = False):
         self._url = base_url.rstrip("/")
         self._jwt = jwt_token
         self._claim_name = claim_name
+        self._persistent = persistent
         self.sandbox_id = sandbox_id
         self.namespace = namespace
         self._hc = get_http_client(verify_tls=verify_tls, timeout=180.0)
@@ -119,10 +120,11 @@ class _RemoteSandbox:
 
     def terminate(self) -> None:
         try:
-            self._hc.delete(
-                f"{self._url}/workshop/sandboxes/{self._claim_name}",
-                headers={"Authorization": f"Bearer {self._jwt}"},
-            )
+            if not self._persistent and self._claim_name:
+                self._hc.delete(
+                    f"{self._url}/workshop/sandboxes/{self._claim_name}",
+                    headers={"Authorization": f"Bearer {self._jwt}"},
+                )
         finally:
             self._hc.close()
 
@@ -132,9 +134,20 @@ def create_user_sandbox(
     namespace: str = "agent-sandbox-system",
     verify_tls: bool = False,
 ):
-    """Claim an Agent Sandbox using only the participant's Keycloak JWT (no kubeconfig required)."""
+    """Connect to the user's pre-claimed Agent Sandbox (from SANDBOX_ID) with zero kubeconfig."""
     jwt_token = get_keycloak_jwt(verify_tls=verify_tls)
     base_url = os.environ["SANDBOX_URL"].rstrip("/")
+    preclaimed_id = os.environ.get("SANDBOX_ID", "").strip()
+    if preclaimed_id:
+        return _RemoteSandbox(
+            base_url=base_url,
+            jwt_token=jwt_token,
+            claim_name="",
+            sandbox_id=preclaimed_id,
+            namespace=os.environ.get("SANDBOX_NAMESPACE", namespace),
+            verify_tls=verify_tls,
+            persistent=True,
+        )
     with get_http_client(verify_tls=verify_tls, timeout=150.0) as hc:
         r = hc.post(
             f"{base_url}/workshop/sandboxes",
