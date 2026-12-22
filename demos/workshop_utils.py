@@ -19,13 +19,18 @@ def show_panel(title: str, content: str | list[str], accent: str = "#38bdf8", ma
         if get_ipython() is None:
             raise RuntimeError("Not in IPython")
         card = (
-            f'<div style="font-family:system-ui,-apple-system,sans-serif;background:#0b1120;color:#e2e8f0;'
-            f'border:1px solid #334155;border-left:4px solid {accent};border-radius:10px;margin:6px 0;overflow:hidden;">'
-            f'<div style="background:#111827;padding:8px 12px;font-size:12px;font-weight:700;color:{accent};'
-            f'letter-spacing:0.4px;border-bottom:1px solid #1e293b;">{html.escape(title)}</div>'
-            f'<pre style="margin:0;padding:12px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;'
+            f'<div style="font-family:var(--vscode-font-family, system-ui,-apple-system,sans-serif);'
+            f'background:var(--vscode-editorWidget-background, var(--jp-layout-color1, rgba(127,127,127,0.06)));'
+            f'color:var(--vscode-editor-foreground, var(--jp-ui-font-color1, inherit));'
+            f'border:1px solid var(--vscode-panel-border, var(--jp-border-color2, rgba(127,127,127,0.25)));'
+            f'border-left:4px solid {accent};border-radius:6px;margin:6px 0;overflow:hidden;">'
+            f'<div style="background:var(--vscode-editorGroupHeader-tabsBackground, var(--jp-layout-color2, rgba(127,127,127,0.1)));'
+            f'padding:7px 12px;font-size:12px;font-weight:600;color:{accent};'
+            f'border-bottom:1px solid var(--vscode-panel-border, var(--jp-border-color2, rgba(127,127,127,0.2)));">'
+            f'{html.escape(title)}</div>'
+            f'<pre style="margin:0;padding:10px 12px;font-family:var(--vscode-editor-font-family, ui-monospace,SFMono-Regular,Menlo,monospace);'
             f'font-size:12.5px;line-height:1.5;white-space:pre-wrap;word-break:break-word;'
-            f'max-height:{max_height}px;overflow-y:auto;color:#f1f5f9;">{html.escape(body)}</pre>'
+            f'max-height:{max_height}px;overflow-y:auto;background:transparent;color:inherit;">{html.escape(body)}</pre>'
             f'</div>'
         )
         display(HTML(card))
