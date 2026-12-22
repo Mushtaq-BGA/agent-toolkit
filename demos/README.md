@@ -6,10 +6,27 @@
 
 Create a Python virtual environment inside this folder, select it as your Jupyter kernel, and install `requirements.txt`:
 
+**Option A — Fast setup with [`uv`](https://docs.astral.sh/uv/) (recommended, auto-fetches Python 3.12):**
+```bash
+# Linux / macOS
+uv venv .venv --python 3.12 --seed
+uv pip install --python .venv/bin/python -r requirements.txt ipykernel
+```
+```powershell
+# Windows (PowerShell)
+uv venv .venv --python 3.12 --seed
+uv pip install --python .venv\Scripts\python.exe -r requirements.txt ipykernel
+```
+
+**Option B — Standard `python` + `pip`:**
 ```bash
 python3 -m venv .venv              # Windows: python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
+pip install -r requirements.txt ipykernel
+```
+
+Then copy your assigned credentials file into this folder:
+```bash
 cp /path/to/your/userXX.env ./user01.env   # or update ENV_FILE in each notebook
 ```
 
