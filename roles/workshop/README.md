@@ -78,4 +78,4 @@ Run the built-in validation tasks (`--tags workshop` with `validate`, or `roles/
 Run teardown (`workshop_action=teardown` or `roles/workshop/tasks/teardown.yaml`):
 - Deletes all `SandboxClaim`s labelled `app.kubernetes.io/managed-by=workshop` (releases all pre-claimed pods).
 - Removes `sandbox-external`, `sandbox-jwt-auth`, `sandbox-workshop-quota`, DB `TCPRoute`s, Istio `AuthorizationPolicy` rules, and `eg-gateway` TCP/TLS listeners.
-- Optionally deletes `workshop_users_output_dir` if `workshop_cleanup_users_on_teardown: true`.
+- When `workshop_cleanup_users_on_teardown: true`, also drops `db_user01`..`db_userNN` + roles in `pgvector`, unlinks `userNN:*` keys & deletes Redis ACLs, deletes LiteLLM virtual keys, deletes Keycloak workshop users, and removes `~/workshop-bundle`.

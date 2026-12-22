@@ -61,6 +61,25 @@
         listeners: "{{ _filtered }}"
   when: _eg_gw.resources | default([]) | length > 0
 
+- name: "workshop | Delete per-user DBs, Redis ACLs/keys, LiteLLM keys, and Keycloak users"
+  vars:
+    _auth_mode: "{{ 'litellm' if (auth_provider | default('keycloak')) == 'litellm' else 'keycloak' }}"
+  ansible.builtin.command:
+    argv: >-
+      {{ [
+        'python3', role_path + '/files/provision_workshop_users.py',
+        '--teardown',
+        '--domain', base_domain_name,
+        '--auth-mode', _auth_mode,
+        '--realm', keycloak_agent_realm,
+        '--litellm-host', workshop_litellm_host,
+        '--count', (workshop_user_count | string)
+      ] + ([] if (workshop_langfuse_sso_enabled | bool) else ['--skip-platform-realm']) }}
+  when: workshop_cleanup_users_on_teardown | bool
+  changed_when: true
+  failed_when: false
+  no_log: true
+
 - name: "workshop | Remove generated workshop bundle directory"
   ansible.builtin.file:
     path: "{{ workshop_bundle_dir }}"

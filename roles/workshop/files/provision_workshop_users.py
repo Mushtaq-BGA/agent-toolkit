@@ -228,6 +228,71 @@ def apply_sandbox_acl_policy(sandbox_map: dict[str, str], namespace: str = "agen
     run(["kubectl", "patch", "securitypolicy", "sandbox-jwt-auth", "-n", namespace, "--type=merge", "-p", patch])
 
 
+def teardown_workshop_users(args: argparse.Namespace) -> None:
+    """Remove per-user DBs/roles, Redis keys/ACLs, LiteLLM keys, and Keycloak users."""
+    kc_url = f"https://keycloak.{args.domain}"
+    litellm_url = f"https://{args.litellm_host}.{args.domain}"
+
+    pg_pod = run(["kubectl", "get", "pod", "-n", "pgvector", "-l", "app.kubernetes.io/name=pgvector", "-o", "jsonpath={.items[0].metadata.name}"])
+    pg_admin_user = k8s_secret_field("pgvector", "pgvector-credentials", "POSTGRES_USER")
+    pg_admin_pw = k8s_secret_field("pgvector", "pgvector-credentials", "POSTGRES_PASSWORD")
+    redis_pod = "redis-stack-server-0"
+    redis_admin_pw = k8s_secret_field("redis", "redis-stack-server-credentials", "REDIS_PASSWORD")
+
+    # 1. PostgreSQL: drop per-user DBs, roles, workshop_users group, and pg_hba rule
+    drop_sql = ""
+    for i in range(1, args.count + 1):
+        u = f"user{i:02d}"
+        drop_sql += f"DROP DATABASE IF EXISTS db_{u} WITH (FORCE);\nDROP ROLE IF EXISTS {u};\n"
+    drop_sql += "DROP ROLE IF EXISTS workshop_users;\n"
+    run(["kubectl", "exec", "-i", "-n", "pgvector", pg_pod, "--", "env", f"PGPASSWORD={pg_admin_pw}", "psql", "-U", pg_admin_user, "-d", "postgres"], input_text=drop_sql)
+    run(["kubectl", "exec", "-n", "pgvector", pg_pod, "--", "sh", "-c", "sed -i '/hostnossl all +workshop_users all reject/d' /var/lib/postgresql/data/pg_hba.conf"])
+    run(["kubectl", "exec", "-n", "pgvector", pg_pod, "--", "env", f"PGPASSWORD={pg_admin_pw}", "psql", "-U", pg_admin_user, "-d", "postgres", "-c", "SELECT pg_reload_conf();"])
+
+    # 2. Redis: unlink userNN:* keys, delete ACL users, and save ACL
+    lua_del = "local c=0 for _,k in ipairs(redis.call('KEYS', ARGV[1])) do redis.call('UNLINK', k) c=c+1 end return c"
+    for i in range(1, args.count + 1):
+        u = f"user{i:02d}"
+        run(["kubectl", "exec", "-n", "redis", redis_pod, "--", "redis-cli", "-a", redis_admin_pw, "--no-auth-warning", "EVAL", lua_del, "0", f"{u}:*"])
+        run(["kubectl", "exec", "-n", "redis", redis_pod, "--", "redis-cli", "-a", redis_admin_pw, "--no-auth-warning", "ACL", "DELUSER", u])
+    run(["kubectl", "exec", "-n", "redis", redis_pod, "--", "redis-cli", "-a", redis_admin_pw, "--no-auth-warning", "ACL", "SAVE"])
+
+    # 3. LiteLLM: delete per-user virtual keys and users
+    if args.auth_mode == "litellm":
+        master_key = k8s_secret_field("litellm", "litellm-master-key", "master_key")
+        hdrs = {"Authorization": f"Bearer {master_key}"}
+        aliases = [f"workshop-user{i:02d}" for i in range(1, args.count + 1)]
+        http_json(f"{litellm_url}/key/delete", method="POST", data={"key_aliases": aliases}, headers=hdrs)
+        user_ids = [f"user{i:02d}" for i in range(1, args.count + 1)] + ["workshop-viewer"]
+        http_json(f"{litellm_url}/user/delete", method="POST", data={"user_ids": user_ids}, headers=hdrs)
+
+    # 4. Keycloak: delete workshop users in agent-toolkit and platform realms
+    kc_admin_user = k8s_secret_field("keycloak", "keycloak-admin-secret", "username")
+    kc_admin_pw = k8s_secret_field("keycloak", "keycloak-admin-secret", "password")
+    status, tok_resp = http_json(
+        f"{kc_url}/realms/master/protocol/openid-connect/token",
+        method="POST",
+        form={"client_id": "admin-cli", "grant_type": "password", "username": kc_admin_user, "password": kc_admin_pw},
+    )
+    if status == 200 and "access_token" in tok_resp:
+        kc_token = tok_resp["access_token"]
+        realms = [args.realm] + ([] if args.skip_platform_realm else ["platform"])
+        for i in range(1, args.count + 1):
+            if i % 20 == 1 and i > 1:
+                _, tok_resp = http_json(
+                    f"{kc_url}/realms/master/protocol/openid-connect/token",
+                    method="POST",
+                    form={"client_id": "admin-cli", "grant_type": "password", "username": kc_admin_user, "password": kc_admin_pw},
+                )
+                kc_token = tok_resp["access_token"]
+            u = f"user{i:02d}"
+            for rlm in realms:
+                st, users = http_json(f"{kc_url}/admin/realms/{rlm}/users?username={u}&exact=true", headers={"Authorization": f"Bearer {kc_token}"})
+                if st == 200 and isinstance(users, list) and users:
+                    http_json(f"{kc_url}/admin/realms/{rlm}/users/{users[0]['id']}", method="DELETE", headers={"Authorization": f"Bearer {kc_token}"})
+    print(f"Teardown complete for user01..user{args.count:02d} across Postgres, Redis, LiteLLM, and Keycloak.")
+
+
 def preclaim_sandbox(username: str, namespace: str = "agent-sandbox-system", warmpool: str = "python-pool") -> str:
     """Create a persistent per-user SandboxClaim from the warmpool and return its Sandbox ID."""
     import time
@@ -270,8 +335,13 @@ def main() -> None:
     parser.add_argument("--skip-platform-realm", action="store_true", help="Do not sync users to platform realm (disables Langfuse UI SSO)")
     parser.add_argument("--headlamp-viewer", action="store_true", help="Add users to platform-viewers group for read-only Headlamp access")
     parser.add_argument("--preclaim-sandboxes", action="store_true", help="Pre-claim one dedicated SandboxClaim per user from python-pool")
+    parser.add_argument("--teardown", action="store_true", help="Delete provisioned user DBs, Redis ACLs/keys, LiteLLM keys, and Keycloak users")
     parser.add_argument("--output-dir", default="/home/sysadmin/workshop-users")
     args = parser.parse_args()
+
+    if args.teardown:
+        teardown_workshop_users(args)
+        return
 
     os.makedirs(args.output_dir, mode=0o700, exist_ok=True)
     os.chmod(args.output_dir, 0o700)
