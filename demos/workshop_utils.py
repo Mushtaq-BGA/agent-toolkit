@@ -5,8 +5,6 @@ import ssl
 import httpx
 import redis
 from dotenv import load_dotenv
-from k8s_agent_sandbox import SandboxClient
-from k8s_agent_sandbox.models import SandboxDirectConnectionConfig
 
 
 def load_workshop_env(env_file: str = "user01.env") -> None:
