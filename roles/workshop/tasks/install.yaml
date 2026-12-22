@@ -114,3 +114,26 @@
   when: workshop_provision_users | bool
   changed_when: true
   no_log: true
+
+- name: "workshop | Bundle notebooks and gateway-ca.crt into {{ workshop_bundle_dir }}/notebooks"
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../../demos/"
+    dest: "{{ workshop_bundle_dir }}/notebooks/"
+    mode: "0644"
+    directory_mode: "0755"
+
+- name: "workshop | Fetch gateway CA certificate for participant TLS verification"
+  kubernetes.core.k8s_info:
+    kind: Secret
+    name: "{{ workshop_db_tls_secret }}"
+    namespace: "{{ gateway_namespace | default('envoy-gateway-system') }}"
+  register: _gw_tls_secret
+
+- name: "workshop | Write gateway-ca.crt into {{ workshop_bundle_dir }}/notebooks"
+  ansible.builtin.copy:
+    content: "{{ (_gw_tls_secret.resources | first).data['ca.crt'] | b64decode }}"
+    dest: "{{ workshop_bundle_dir }}/notebooks/gateway-ca.crt"
+    mode: "0644"
+  when:
+    - _gw_tls_secret.resources | default([]) | length > 0
+    - "'ca.crt' in ((_gw_tls_secret.resources | first).data | default({}))"

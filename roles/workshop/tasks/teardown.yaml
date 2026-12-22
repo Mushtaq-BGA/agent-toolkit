@@ -61,8 +61,8 @@
         listeners: "{{ _filtered }}"
   when: _eg_gw.resources | default([]) | length > 0
 
-- name: "workshop | Remove generated workshop user .env directory"
+- name: "workshop | Remove generated workshop bundle directory"
   ansible.builtin.file:
-    path: "{{ workshop_users_output_dir }}"
+    path: "{{ workshop_bundle_dir }}"
     state: absent
   when: workshop_cleanup_users_on_teardown | bool

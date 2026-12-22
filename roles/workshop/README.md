@@ -23,8 +23,9 @@ workshop_user_max_budget: 20.0
 workshop_langfuse_sso_enabled: true
 workshop_headlamp_viewer_enabled: true
 
-# Where user01..userNN.env + summary.csv are written (chmod 700 / 600)
-workshop_users_output_dir: "{{ playbook_dir | default('/tmp') }}/workshop-users"
+# Where all workshop artifacts land in one bundle folder
+workshop_bundle_dir: "{{ playbook_dir | default('/tmp') }}/workshop-bundle"
+workshop_users_output_dir: "{{ workshop_bundle_dir }}/users"
 workshop_cleanup_users_on_teardown: false
 ```
 
@@ -47,16 +48,17 @@ Run the `workshop` role via `toolkit_manager.sh` / Ansible (`--tags workshop` or
    - **PostgreSQL (`pgvector`):** Creates `userNN` + isolated `db_userNN`, revokes `PUBLIC` access to `postgres`/`agentdb`, and enforces `hostnossl ... reject` for `workshop_users` (TLS required).
    - **Redis Stack:** Creates per-user ACLs scoped to `userNN:*` (`-KEYS -SCAN -CLIENT -FLUSHALL -FLUSHDB -CONFIG -SHUTDOWN -ACL`) and runs `ACL SAVE`.
    - **Pre-Claimed Sandboxes & IDOR Lock:** Creates persistent `SandboxClaim`s (`workshop-user01`..`workshop-userNN`, labelled `app.kubernetes.io/managed-by=workshop`) and updates `SecurityPolicy/sandbox-jwt-auth` (`defaultAction: Deny`) so each user's JWT `preferred_username` can only access their assigned `X-Sandbox-ID`.
-   - **Credentials Output:** Writes `user01.env`..`userNN.env` and `summary.csv` to `workshop_users_output_dir` with `0700` dir / `0600` file permissions.
+   - **Credentials & Bundle Output:** Writes everything into one folder (`workshop_bundle_dir`):
+     - `users/`: `user01.env`..`userNN.env` + `summary.csv` (`0700` dir / `0600` files).
+     - `notebooks/`: `01`–`06` `.ipynb`, `workshop_utils.py`, `requirements.txt`, `README.md`, and `gateway-ca.crt` (for automatic TLS verification).
 
 ---
 
 ## 3. Distribute to Participants
 
-Give each participant:
-1. Their assigned `userXX.env` file (one per participant).
-2. The `demos/` folder (notebooks `01`–`06`, `workshop_utils.py`, `requirements.txt`).
-3. The cluster's `gateway-ca.crt` (placed in the same directory as `workshop_utils.py` so HTTPS and `rediss://` verify TLS automatically).
+From `{{ workshop_bundle_dir }}`, give each participant:
+1. Their assigned `users/userXX.env` file (one per participant).
+2. The `notebooks/` folder (already includes `demos/` + `gateway-ca.crt`).
 
 Participants should **not** receive `kubeconfig`, `summary.csv`, or any admin credentials.
 
