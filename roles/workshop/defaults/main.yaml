@@ -26,6 +26,6 @@ workshop_inference_host: "inference"
 workshop_langfuse_sso_enabled: true
 # Add users to `platform-viewers` group in `platform` realm for read-only Headlamp access
 workshop_headlamp_viewer_enabled: true
-workshop_bundle_dir: "{{ playbook_dir | default('/tmp') }}/workshop-bundle"
+workshop_bundle_dir: "{{ lookup('env', 'HOME') | default('/tmp', true) }}/workshop-bundle"
 workshop_users_output_dir: "{{ workshop_bundle_dir }}/users"
 workshop_cleanup_users_on_teardown: false
