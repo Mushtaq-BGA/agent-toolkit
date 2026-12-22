@@ -7,18 +7,27 @@ import redis
 from dotenv import load_dotenv
 
 
-def load_workshop_env(env_file: str = "user01.env") -> None:
-    """Load participant credentials from a .env file."""
-    candidates = [
-        env_file,
-        os.path.join(os.path.dirname(__file__), "..", "workshop-users", os.path.basename(env_file)),
-    ]
-    resolved = next((p for p in candidates if os.path.exists(p)), None)
+def load_workshop_env(env_file: str | None = None) -> str:
+    """Load participant credentials from WORKSHOP_ENV_FILE, a local *.env file, or ../workshop-users."""
+    import glob
+
+    nb_dir = os.path.dirname(os.path.abspath(__file__))
+    target = env_file or os.environ.get("WORKSHOP_ENV_FILE")
+    candidates: list[str] = []
+    if target:
+        candidates.extend([target, os.path.join(nb_dir, target), os.path.join(nb_dir, "..", "workshop-users", os.path.basename(target))])
+    else:
+        candidates.extend(sorted(glob.glob("user*.env")) or sorted(glob.glob("*.env")))
+        candidates.extend(sorted(glob.glob(os.path.join(nb_dir, "user*.env"))) or sorted(glob.glob(os.path.join(nb_dir, "*.env"))))
+        candidates.append(os.path.join(nb_dir, "..", "workshop-users", "user01.env"))
+    resolved = next((p for p in candidates if os.path.isfile(p)), None)
     if resolved is None:
         raise FileNotFoundError(
-            f"Credentials file '{env_file}' not found. Place your assigned userXX.env in this folder."
+            "No credentials .env file found. Place your assigned userXX.env in this folder (or set WORKSHOP_ENV_FILE)."
         )
     load_dotenv(resolved, override=True)
+    os.environ["WORKSHOP_ENV_FILE"] = os.path.basename(resolved)
+    return os.environ["WORKSHOP_ENV_FILE"]
 
 
 def _resolve_tls_verify(verify_tls: bool | str | None) -> bool | str:
