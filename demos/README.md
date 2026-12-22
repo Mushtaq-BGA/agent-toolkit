@@ -5,7 +5,9 @@
 ## Setup (once)
 
 ```bash
-pip install -r requirements.txt
+python3.12 -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -r requirements.txt ipykernel
 cp /path/to/your/userXX.env ./user01.env   # or update ENV_FILE in each notebook
 ```
 
