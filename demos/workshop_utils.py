@@ -7,6 +7,32 @@ import redis
 from dotenv import load_dotenv
 
 
+def show_panel(title: str, content: str | list[str], accent: str = "#38bdf8", max_height: int = 340) -> None:
+    """Render a clean, highlighted, scrollable output window in Jupyter (falls back to print)."""
+    import html
+
+    body = "\n".join(content) if isinstance(content, list) else str(content)
+    try:
+        from IPython import get_ipython
+        from IPython.display import HTML, display
+
+        if get_ipython() is None:
+            raise RuntimeError("Not in IPython")
+        card = (
+            f'<div style="font-family:system-ui,-apple-system,sans-serif;background:#0b1120;color:#e2e8f0;'
+            f'border:1px solid #334155;border-left:4px solid {accent};border-radius:10px;margin:6px 0;overflow:hidden;">'
+            f'<div style="background:#111827;padding:8px 12px;font-size:12px;font-weight:700;color:{accent};'
+            f'letter-spacing:0.4px;border-bottom:1px solid #1e293b;">{html.escape(title)}</div>'
+            f'<pre style="margin:0;padding:12px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;'
+            f'font-size:12.5px;line-height:1.5;white-space:pre-wrap;word-break:break-word;'
+            f'max-height:{max_height}px;overflow-y:auto;color:#f1f5f9;">{html.escape(body)}</pre>'
+            f'</div>'
+        )
+        display(HTML(card))
+    except Exception:
+        print(f"=== {title} ===\n{body}")
+
+
 def load_workshop_env(env_file: str | None = None) -> str:
     """Load participant credentials from WORKSHOP_ENV_FILE, a local *.env file, or ../workshop-users."""
     import glob
