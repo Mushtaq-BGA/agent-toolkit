@@ -4,10 +4,10 @@
 
 ## Setup (once)
 
+Run **Step 0** in `01_stack_overview_and_architecture.ipynb` (creates `.venv` and installs packages fast using `uv`), or run manually:
+
 ```bash
-python3.12 -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
-pip install -r requirements.txt ipykernel
+uv venv .venv --python 3.12 --seed && uv pip install --python .venv/bin/python -r requirements.txt ipykernel
 cp /path/to/your/userXX.env ./user01.env   # or update ENV_FILE in each notebook
 ```
 
