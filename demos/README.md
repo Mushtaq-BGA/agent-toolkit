@@ -25,9 +25,10 @@ source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt ipykernel
 ```
 
-Then copy your assigned credentials file into this folder:
+Then copy your assigned credentials file into this folder (automatically detected by all notebooks — no edits needed):
 ```bash
-cp /path/to/your/userXX.env ./user01.env   # or update ENV_FILE in each notebook
+cp /path/to/your/userXX.env .
+# Or if stored elsewhere: export WORKSHOP_ENV_FILE=/path/to/your/userXX.env
 ```
 
 ## Modules
